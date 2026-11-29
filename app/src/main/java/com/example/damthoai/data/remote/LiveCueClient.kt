@@ -10,6 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -46,8 +47,19 @@ object LiveCueClient {
     private var isRunning = false
     private var reconnectAttempt = 0
 
+    private var connectionKey: String? = null
+
     fun start(userId: String, eventId: Long, department: String = "ALL_EVENT") {
-        if (isRunning) return
+        val key = "$userId|$eventId|$department"
+        if (isRunning && connectionKey == key) return
+        // Session đổi (tạo / khôi phục sự kiện khác): phải nối lại WS đúng event/user mới,
+        // nếu không máy này vẫn nghe hub của sự kiện cũ và không nhận được Live Cue.
+        if (isRunning) {
+            webSocket?.close(1000, "Session changed")
+            webSocket = null
+            _currentLiveCue.value = null
+        }
+        connectionKey = key
         isRunning = true
         reconnectAttempt = 0
         connect(userId, eventId, department)
@@ -126,6 +138,7 @@ object LiveCueClient {
 
     fun stop() {
         isRunning = false
+        connectionKey = null
         webSocket?.close(1000, "Client stop")
         webSocket = null
         _currentLiveCue.value = null
@@ -139,7 +152,11 @@ object LiveCueClient {
             "title" to title,
             "message" to message
         )
-        val result = ApiClient.post<Any>("/api/v1/live-cue/fire", body)
+        // BẮT BUỘC chạy trên IO: ApiClient.post là blocking; gọi từ Main sẽ ném
+        // NetworkOnMainThreadException -> request không bao giờ được gửi đi.
+        val result = withContext(Dispatchers.IO) {
+            ApiClient.post<Any>("/api/v1/live-cue/fire", body)
+        }
         // Optimistic: hiện Live Cue ngay trên máy gửi (không chờ WS echo)
         if (result.isSuccess) {
             _currentLiveCue.value = LiveCue(

@@ -192,8 +192,13 @@ fun GlassTextField(
         mutableStateOf(TextFieldValue(text = value, selection = TextRange(value.length)))
     }
 
+    // Các giá trị chính ô này đã phát ra qua onValueChange. Khi gõ nhanh, `value` từ cha có thể
+    // còn là giá trị cũ (chưa kịp recompose) → không được coi đó là thay đổi từ bên ngoài,
+    // nếu không text đang gõ sẽ bị ghi đè về giá trị cũ (mất ký tự: "alin" -> "en").
+    val emittedValues = remember { ArrayDeque<String>() }
+
     LaunchedEffect(value) {
-        if (textFieldValue.text != value) {
+        if (textFieldValue.text != value && value !in emittedValues) {
             textFieldValue = TextFieldValue(
                 text = value,
                 selection = TextRange(value.length)
@@ -260,6 +265,8 @@ fun GlassTextField(
                     }
                     textFieldValue = newValue.copy(text = transformedText, selection = adjustedSelection)
                     if (transformedText != value) {
+                        emittedValues.addLast(transformedText)
+                        while (emittedValues.size > 16) emittedValues.removeFirst()
                         onValueChange(transformedText)
                     }
                 },

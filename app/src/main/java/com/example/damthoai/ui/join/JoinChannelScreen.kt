@@ -33,7 +33,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -58,6 +60,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.damthoai.R
+import com.example.damthoai.data.remote.EventSession
 import com.example.damthoai.data.remote.RemoteEventRepository
 import com.example.damthoai.permission.AppPermission
 import com.example.damthoai.permission.PermissionManager
@@ -186,8 +189,38 @@ private fun JoinChannelScreenContent(
         }
     }
 
+    // Máy đang là Cấp 1 (người tạo sự kiện): vào bằng PIN/QR sẽ THAY phiên Cấp 1 bằng phiên thành viên
+    // (Cấp 3) -> mất quyền gửi Live Cue / quản lý sự kiện. Phải hỏi xác nhận trước.
+    var pendingJoin by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val requestJoin: (() -> Unit) -> Unit = { action ->
+        if (EventSession.getSession()?.level == 1) pendingJoin = action else action()
+    }
+
+    pendingJoin?.let { action ->
+        AlertDialog(
+            onDismissRequest = { pendingJoin = null },
+            title = { Text("Bạn đang là Tổng đạo diễn (Cấp 1)") },
+            text = {
+                Text(
+                    "Vào sự kiện bằng PIN/QR sẽ thay phiên hiện tại bằng phiên thành viên " +
+                        "và bạn sẽ mất quyền Cấp 1 (gửi Live Cue, quản lý sự kiện) trên máy này. " +
+                        "Muốn giữ quyền thì bấm Hủy rồi quay lại."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingJoin = null
+                    action()
+                }) { Text("Vẫn vào") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingJoin = null }) { Text("Hủy") }
+            }
+        )
+    }
+
     val handleQrDetected: (String) -> Unit = { rawQr ->
-        scope.launch {
+        requestJoin { scope.launch {
             val token = rawQr.trim()
             if (token.isBlank()) {
                 android.widget.Toast.makeText(context, "Mã QR không hợp lệ", android.widget.Toast.LENGTH_SHORT).show()
@@ -201,7 +234,7 @@ private fun JoinChannelScreenContent(
                 android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
                 onJoinError()
             }
-        }
+        } }
     }
 
     DamThoaiBackground(modifier = modifier) {
@@ -247,12 +280,14 @@ private fun JoinChannelScreenContent(
                             if (pin == "000000") {
                                 onJoinError()
                             } else {
-                                scope.launch {
-                                    val res = RemoteEventRepository.joinByPin(context, pin, "Thành viên", "Cộng tác viên", 1)
-                                    if (res.isSuccess) {
-                                        onSuccessJoin()
-                                    } else {
-                                        onJoinError()
+                                requestJoin {
+                                    scope.launch {
+                                        val res = RemoteEventRepository.joinByPin(context, pin, "Thành viên", "Cộng tác viên", 1)
+                                        if (res.isSuccess) {
+                                            onSuccessJoin()
+                                        } else {
+                                            onJoinError()
+                                        }
                                     }
                                 }
                             }

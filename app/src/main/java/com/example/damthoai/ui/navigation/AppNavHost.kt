@@ -455,8 +455,16 @@ fun AppNavHost(
                     onSendCue = { cue ->
                         scope.launch {
                             val session = EventSession.getSession()
-                            LiveCueClient.fireCue("CUE-HOT", cue.title, cue.message, session?.userId ?: "dir", session?.eventId ?: 1L)
-                            navController.popBackStack()
+                            val res = LiveCueClient.fireCue("CUE-HOT", cue.title, cue.message, session?.userId ?: "dir", session?.eventId ?: 1L)
+                            if (res.isSuccess) {
+                                navController.popBackStack()
+                            } else {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Không đẩy được Live Cue: ${res.exceptionOrNull()?.message ?: "lỗi không xác định"}",
+                                    android.widget.Toast.LENGTH_LONG
+                                ).show()
+                            }
                         }
                     }
                 )
