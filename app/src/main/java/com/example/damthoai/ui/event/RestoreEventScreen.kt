@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,12 +32,11 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.damthoai.R
+import com.example.damthoai.data.remote.EventSession
 import com.example.damthoai.data.remote.RemoteEventRepository
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
@@ -46,7 +44,6 @@ import com.example.damthoai.ui.components.BackButton
 import com.example.damthoai.ui.components.DamThoaiBackground
 import com.example.damthoai.ui.components.outerGlow
 import com.example.damthoai.ui.components.PrimaryButton
-import com.example.damthoai.ui.components.SecondaryButton
 import com.example.damthoai.ui.theme.AccentCyan
 import com.example.damthoai.ui.theme.AccentRed
 import com.example.damthoai.ui.theme.DamThoaiTheme
@@ -65,7 +62,6 @@ fun RestoreEventScreen(
     val clipboardManager = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var adminCode by rememberSaveable { mutableStateOf("") }
-    var displayName by rememberSaveable { mutableStateOf("") }
     var errorMessage by rememberSaveable { mutableStateOf<String?>(null) }
     var isLoading by remember { mutableStateOf(false) }
 
@@ -119,7 +115,7 @@ fun RestoreEventScreen(
                 textAlign = TextAlign.Center
             )
             Text(
-                "Nhập mã quản trị đã lưu khi tạo sự kiện để quản lý lại trên máy này. Máy cũ sẽ mất quyền quản trị.",
+                "Nhập mã quản trị đã lưu khi tạo sự kiện để quản lý lại trên máy này. Máy cũ sẽ mất quyền quản trị. Tên hiển thị có thể chỉnh lại trong Hồ sơ sau khi khôi phục.",
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 8.dp),
@@ -130,123 +126,66 @@ fun RestoreEventScreen(
 
             Spacer(Modifier.height(26.dp))
             Text(
-                "Tên của bạn",
-                modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
-                color = TextSecondary,
-                style = DamType.Body.copy(fontWeight = FontWeight.SemiBold)
-            )
-            val nameShape = RoundedCornerShape(18.dp)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .outerGlow(AccentCyan, corner = 18.dp, spread = 14.dp, maxAlpha = 0.12f)
-                    .clip(nameShape)
-                    .background(GlassBg)
-                    .border(1.5.dp, AccentCyan.copy(alpha = 0.5f), nameShape)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                BasicTextField(
-                    value = displayName,
-                    onValueChange = {
-                        displayName = it
-                        errorMessage = null
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    textStyle = DamType.Body.copy(color = TextPrimary),
-                    cursorBrush = SolidColor(AccentCyan),
-                    decorationBox = { innerTextField ->
-                        Box {
-                            if (displayName.isEmpty()) {
-                                Text(
-                                    text = "VD: Lâm Phong",
-                                    color = TextPlaceholder,
-                                    style = DamType.Body
-                                )
-                            }
-                            innerTextField()
-                        }
-                    }
-                )
-            }
-
-            Spacer(Modifier.height(16.dp))
-            Text(
                 "Mã quản trị",
                 modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
                 color = TextSecondary,
                 style = DamType.Body.copy(fontWeight = FontWeight.SemiBold)
             )
-            val shape = RoundedCornerShape(18.dp)
-            val hasError = errorMessage != null
+            val codeShape = RoundedCornerShape(18.dp)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(
-                        if (hasError) {
-                            Modifier.outerGlow(AccentRed, corner = 18.dp, spread = 14.dp, maxAlpha = 0.25f)
-                        } else {
-                            Modifier.outerGlow(AccentCyan, corner = 18.dp, spread = 14.dp, maxAlpha = 0.18f)
-                        }
-                    )
-                    .clip(shape)
+                    .outerGlow(AccentCyan, corner = 18.dp, spread = 14.dp, maxAlpha = 0.12f)
+                    .clip(codeShape)
                     .background(GlassBg)
-                    .border(1.5.dp, if (hasError) AccentRed else AccentCyan, shape)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .border(1.5.dp, AccentCyan.copy(alpha = 0.5f), codeShape)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
-                BasicTextField(
-                    value = adminCode,
-                    onValueChange = {
-                        adminCode = it.uppercase()
-                        errorMessage = null
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(end = 40.dp),
-                    singleLine = true,
-                    textStyle = DamType.MonoInput.copy(color = TextPrimary),
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Characters,
-                        autoCorrect = false
-                    ),
-                    cursorBrush = SolidColor(AccentCyan),
-                    decorationBox = { innerTextField ->
-                        Box {
-                            if (adminCode.isEmpty()) {
-                                Text(
-                                    text = "VD: ADM-7788",
-                                    color = TextPlaceholder,
-                                    style = DamType.MonoInput
-                                )
-                            }
-                            innerTextField()
-                        }
-                    }
-                )
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .align(Alignment.CenterEnd)
-                        .clip(CircleShape)
-                        .clickable(enabled = !isLoading) {
-                            val clipText = clipboardManager.getText()?.text
-                            if (!clipText.isNullOrBlank()) {
-                                adminCode = clipText.toString().trim().uppercase()
-                                errorMessage = null
-                            }
-                        },
-                    contentAlignment = Alignment.Center
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    BasicTextField(
+                        value = adminCode,
+                        onValueChange = {
+                            adminCode = it.uppercase()
+                            errorMessage = null
+                        },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        textStyle = DamType.Body.copy(color = TextPrimary),
+                        cursorBrush = SolidColor(AccentCyan),
+                        decorationBox = { innerTextField ->
+                            Box {
+                                if (adminCode.isEmpty()) {
+                                    Text(
+                                        "VD: ADM-7788",
+                                        color = TextPlaceholder,
+                                        style = DamType.Body
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        }
+                    )
                     Icon(
                         painter = painterResource(R.drawable.ic_paste),
                         contentDescription = "Dán mã",
-                        tint = if (hasError) AccentRed else AccentCyan,
-                        modifier = Modifier.size(20.dp)
+                        tint = AccentCyan,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clickable {
+                                val clip = clipboardManager.getText()?.text?.trim().orEmpty()
+                                if (clip.isNotBlank()) {
+                                    adminCode = clip.uppercase()
+                                    errorMessage = null
+                                }
+                            }
                     )
                 }
             }
+
             errorMessage?.let { message ->
                 Text(
                     text = message,
@@ -264,7 +203,11 @@ fun RestoreEventScreen(
                     scope.launch {
                         isLoading = true
                         errorMessage = null
-                        val name = displayName.trim().ifBlank { "Tổng đạo diễn" }
+                        // Không bắt nhập tên: lấy tên session cũ (nếu có) hoặc mặc định ngắn
+                        val previousName = EventSession.getSession()?.displayName
+                            ?.takeIf { it.isNotBlank() && !it.equals("Tổng đạo diễn", ignoreCase = true) }
+                            ?.trim()
+                        val name = previousName ?: "Admin"
                         val res = RemoteEventRepository.restoreEvent(
                             adminCode = adminCode.trim().uppercase(),
                             displayName = name,

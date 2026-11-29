@@ -1,4 +1,6 @@
 package com.example.damthoai.ui.join
+
+import com.example.damthoai.data.remote.RemoteEventRepository
 import com.example.damthoai.ui.theme.AvatarInk
 import com.example.damthoai.ui.theme.ChipInk
 
@@ -67,8 +69,17 @@ fun UserInfoScreen(
     onEnterChannel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var displayName by remember { mutableStateOf(com.example.damthoai.data.remote.EventSession.getSession()?.displayName.orEmpty()) }
-    var roleTitle by remember { mutableStateOf(com.example.damthoai.data.remote.EventSession.getSession()?.roleTitle.orEmpty()) }
+    // Sau join PIN/QR session tạm có "Thành viên"/"Cộng tác viên" — coi như chưa điền, hiện gợi ý như màn Tạo sự kiện
+    val sessionName = com.example.damthoai.data.remote.EventSession.getSession()?.displayName.orEmpty().trim()
+    val sessionRole = com.example.damthoai.data.remote.EventSession.getSession()?.roleTitle.orEmpty().trim()
+    val placeholderNames = setOf("", "Thành viên", "Thành Viên")
+    val placeholderRoles = setOf("", "Cộng tác viên", "Cộng Tác Viên")
+    var displayName by remember {
+        mutableStateOf(if (sessionName in placeholderNames) "" else sessionName)
+    }
+    var roleTitle by remember {
+        mutableStateOf(if (sessionRole in placeholderRoles) "" else sessionRole)
+    }
     var selectedLevel by remember { mutableStateOf(2) }
     var nameFocused by remember { mutableStateOf(true) }
 
@@ -117,7 +128,8 @@ fun UserInfoScreen(
                 onValueChange = { displayName = it },
                 focused = nameFocused,
                 onFocusChanged = { nameFocused = it },
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words)
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                placeholder = "VD: Lâm Phong"
             )
             Spacer(Modifier.height(14.dp))
             ProfileField(
@@ -126,7 +138,8 @@ fun UserInfoScreen(
                 onValueChange = { roleTitle = it },
                 focused = false,
                 onFocusChanged = {},
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences)
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                placeholder = "VD: Cộng tác viên"
             )
             Spacer(Modifier.height(14.dp))
             Column(Modifier.fillMaxWidth()) {
@@ -159,6 +172,14 @@ fun UserInfoScreen(
                 text = "Vào kênh",
                 onClick = {
                     if (displayName.isBlank()) return@PrimaryButton
+                    val name = displayName.trim()
+                    val role = roleTitle.trim().ifBlank {
+                        if (selectedLevel == 2) "Trưởng ban" else "Cộng tác viên"
+                    }
+                    // Lưu tên/chức vụ vào session + local member (tránh list thành viên bị lệch)
+                    RemoteEventRepository.updateLocalProfile(name, role)
+                    // Cập nhật cấp đã chọn (join mặc định có thể là 3)
+                    RemoteEventRepository.updateLocalLevel(selectedLevel)
                     onEnterChannel()
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -176,7 +197,8 @@ private fun ProfileField(
     onValueChange: (String) -> Unit,
     focused: Boolean,
     onFocusChanged: (Boolean) -> Unit,
-    keyboardOptions: KeyboardOptions
+    keyboardOptions: KeyboardOptions,
+    placeholder: String = ""
 ) {
     Column(Modifier.fillMaxWidth()) {
         Text(label, color = TextSecondary, style = DamType.Muted.copy(fontWeight = FontWeight.SemiBold))
@@ -215,7 +237,19 @@ private fun ProfileField(
                 singleLine = true,
                 textStyle = DamType.Body16SemiBold.copy(color = TextPrimary),
                 cursorBrush = Brush.horizontalGradient(listOf(AccentCyan, AccentCyan)),
-                keyboardOptions = keyboardOptions
+                keyboardOptions = keyboardOptions,
+                decorationBox = { innerTextField ->
+                    Box(Modifier.fillMaxWidth()) {
+                        if (value.isEmpty() && placeholder.isNotEmpty()) {
+                            Text(
+                                text = placeholder,
+                                color = TextSecondary.copy(alpha = 0.55f),
+                                style = DamType.Body16SemiBold
+                            )
+                        }
+                        innerTextField()
+                    }
+                }
             )
         }
     }

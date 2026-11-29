@@ -139,28 +139,35 @@ fun UserProfileScreen(
     val context = LocalContext.current
     val session = EventSession.getSession()
     val currentMember by RemoteEventRepository.currentMember.collectAsState()
+    // Theo dõi session flow để luôn lấy tên mới nhất (sau tạo/khôi phục/đổi hồ sơ)
+    val sessionFlow by EventSession.sessionFlow.collectAsState()
 
-    // Ưu tiên session → currentMember (không hardcode "Thành viên" / "Cộng tác viên")
+    val liveSession = sessionFlow ?: session
+
+    // Ưu tiên session (đã ưu tiên tên client khi create/restore) → currentMember
     val initialName = listOfNotNull(
-        session?.displayName?.takeIf { it.isNotBlank() && it != "Thành viên" },
-        currentMember?.name?.takeIf { it.isNotBlank() && it != "Thành viên" },
-        session?.displayName?.takeIf { it.isNotBlank() },
+        liveSession?.displayName?.takeIf { it.isNotBlank() && !it.equals("Thành viên", ignoreCase = true) },
+        currentMember?.name?.takeIf { it.isNotBlank() && !it.equals("Thành viên", ignoreCase = true) },
+        liveSession?.displayName?.takeIf { it.isNotBlank() },
         currentMember?.name?.takeIf { it.isNotBlank() }
     ).firstOrNull().orEmpty()
 
     val initialRole = listOfNotNull(
-        session?.roleTitle?.takeIf { it.isNotBlank() && it != "Cộng tác viên" },
-        currentMember?.roleTitle?.takeIf { it.isNotBlank() && it != "Cộng tác viên" },
-        session?.roleTitle?.takeIf { it.isNotBlank() },
+        liveSession?.roleTitle?.takeIf { it.isNotBlank() },
         currentMember?.roleTitle?.takeIf { it.isNotBlank() }
     ).firstOrNull().orEmpty()
 
-    val userLevel = session?.level?.takeIf { it in 1..3 }
+    val userLevel = liveSession?.level?.takeIf { it in 1..3 }
         ?: currentMember?.level?.code
         ?: 3
 
-    var displayName by remember { mutableStateOf(initialName) }
-    var role by remember { mutableStateOf(initialRole) }
+    // Key theo session id + name để reset field khi session đổi (tạo/khôi phục sự kiện)
+    var displayName by remember(liveSession?.userId, liveSession?.displayName) {
+        mutableStateOf(initialName)
+    }
+    var role by remember(liveSession?.userId, liveSession?.roleTitle) {
+        mutableStateOf(initialRole)
+    }
 
     val levelTitle = when (userLevel) {
         1 -> "Cấp 1 · Người tạo sự kiện"

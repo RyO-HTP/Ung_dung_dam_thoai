@@ -139,6 +139,16 @@ object LiveCueClient {
             "title" to title,
             "message" to message
         )
-        return ApiClient.post<Any>("/api/v1/live-cue/fire", body)
+        val result = ApiClient.post<Any>("/api/v1/live-cue/fire", body)
+        // Optimistic: hiện Live Cue ngay trên máy gửi (không chờ WS echo)
+        if (result.isSuccess) {
+            _currentLiveCue.value = LiveCue(
+                title = title,
+                message = message,
+                channelName = "Toàn sự kiện",
+                isPriority = true
+            )
+        }
+        return result
     }
 }

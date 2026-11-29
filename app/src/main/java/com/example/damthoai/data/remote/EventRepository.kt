@@ -36,6 +36,7 @@ interface EventRepository {
     fun logout(context: Context)
     /** Cập nhật tên/chức vụ local (hồ sơ). */
     fun updateLocalProfile(displayName: String, roleTitle: String)
+    fun updateLocalLevel(level: Int)
 }
 
 object RemoteEventRepository : EventRepository {
@@ -123,11 +124,21 @@ object RemoteEventRepository : EventRepository {
         val dto = result.getOrNull() ?: return@withContext Result.failure(Exception("Phản hồi rỗng từ máy chủ"))
         val sessionDto = dto.session ?: return@withContext Result.failure(Exception("Phản hồi tạo sự kiện thiếu session"))
 
+        val clientName = displayName.trim().ifBlank { "Tổng Đạo Diễn" }
+        val clientRole = roleTitle.trim().ifBlank { "Tổng đạo diễn" }
         val member = sessionDto.toMember().let { m ->
+            // Ưu tiên tên/chức vụ client gửi (server đôi khi trả null/"Thành viên")
+            val fixedName = clientName
+            val fixedRole = clientRole
+            val fixed = m.copy(
+                name = fixedName,
+                roleTitle = fixedRole,
+                initials = fixedName.take(2).uppercase()
+            )
             // Đảm bảo creator luôn LEVEL_1
-            if (m.level != com.example.damthoai.data.model.MemberLevel.LEVEL_1) {
-                m.copy(level = com.example.damthoai.data.model.MemberLevel.LEVEL_1)
-            } else m
+            if (fixed.level != com.example.damthoai.data.model.MemberLevel.LEVEL_1) {
+                fixed.copy(level = com.example.damthoai.data.model.MemberLevel.LEVEL_1)
+            } else fixed
         }
         val sessionData = EventSession.SessionData(
             eventId = dto.eventId,
@@ -187,10 +198,17 @@ object RemoteEventRepository : EventRepository {
         val eventInfo = dto.event ?: return@withContext Result.failure(Exception("Thiếu thông tin sự kiện"))
         val sessionDto = dto.session ?: return@withContext Result.failure(Exception("Thiếu session sau khi khôi phục"))
 
+        val clientName = displayName.trim().ifBlank { "Tổng Đạo Diễn" }
+        val clientRole = roleTitle.trim().ifBlank { "Tổng đạo diễn" }
         val member = sessionDto.toMember().let { m ->
-            if (m.level != com.example.damthoai.data.model.MemberLevel.LEVEL_1) {
-                m.copy(level = com.example.damthoai.data.model.MemberLevel.LEVEL_1)
-            } else m
+            val fixed = m.copy(
+                name = clientName,
+                roleTitle = clientRole,
+                initials = clientName.take(2).uppercase()
+            )
+            if (fixed.level != com.example.damthoai.data.model.MemberLevel.LEVEL_1) {
+                fixed.copy(level = com.example.damthoai.data.model.MemberLevel.LEVEL_1)
+            } else fixed
         }
         val sessionData = EventSession.SessionData(
             eventId = eventInfo.eventId,
@@ -238,7 +256,19 @@ object RemoteEventRepository : EventRepository {
         val eventInfo = dto.event ?: return@withContext Result.failure(Exception("Thiếu thông tin sự kiện"))
         val sessionDto = dto.session ?: return@withContext Result.failure(Exception("Thiếu session"))
 
-        val member = sessionDto.toMember()
+        // Join tạm với placeholder; UserInfoScreen sẽ cập nhật tên/chức vụ thật
+        val clientName = displayName.trim().ifBlank { "Thành viên" }
+        val clientRole = roleTitle.trim().ifBlank { "Cộng tác viên" }
+        val member = sessionDto.toMember().let { m ->
+            // Chỉ ghi đè nếu client gửi tên thật (không phải placeholder mặc định khi join sớm)
+            if (clientName != "Thành viên" || (m.name.isBlank() || m.name == "Thành viên")) {
+                m.copy(
+                    name = clientName,
+                    roleTitle = if (clientRole.isNotBlank()) clientRole else m.roleTitle,
+                    initials = clientName.take(2).uppercase()
+                )
+            } else m
+        }
         val sessionData = EventSession.SessionData(
             eventId = eventInfo.eventId,
             eventName = eventInfo.eventName,
@@ -426,13 +456,45 @@ object RemoteEventRepository : EventRepository {
                 err ?: Exception("Không tải được danh sách thành viên")
             )
         }
-        val members = result.getOrNull().orEmpty().map { it.toMember() }
+        val membersRaw = result.getOrNull().orEmpty().map { it.toMember() }
+        // Gộp theo id để tránh trùng thành viên (id/userCode lệch từ session cũ)
+        val members = membersRaw
+            .groupBy { it.id }
+            .map { (_, group) -> group.last() }
         // Đồng bộ danh sách thành viên vào currentEvent để Emergency / UI khác dùng được
         _currentEvent.value = event.copy(members = members)
         val me = members.firstOrNull { it.id == session.userId || it.id == session.userCode }
             ?: _currentMember.value
-        if (me != null) _currentMember.value = me
-        Result.success(members)
+        if (me != null) {
+            // Giữ tên/chức vụ local nếu user vừa đổi hồ sơ (chưa có API PATCH name)
+            val localName = session.displayName
+            val localRole = session.roleTitle
+            _currentMember.value = if (
+                localName.isNotBlank() &&
+                (me.name != localName || me.roleTitle != localRole)
+            ) {
+                me.copy(
+                    name = localName,
+                    roleTitle = localRole.ifBlank { me.roleTitle },
+                    initials = localName.take(2).uppercase()
+                )
+            } else me
+            // Đồng bộ lại list với tên local của mình
+            val uid = session.userId
+            val ucode = session.userCode
+            _currentEvent.value = _currentEvent.value?.copy(
+                members = members.map { m ->
+                    if (m.id == uid || m.id == ucode) {
+                        m.copy(
+                            name = localName.ifBlank { m.name },
+                            roleTitle = localRole.ifBlank { m.roleTitle },
+                            initials = (localName.ifBlank { m.name }).take(2).uppercase()
+                        )
+                    } else m
+                }
+            )
+        }
+        Result.success(_currentEvent.value?.members ?: members)
     }
 
     override suspend fun updateMember(memberId: String, userLevel: Int, roleTitle: String): Result<Unit> = withContext(Dispatchers.IO) {
@@ -476,11 +538,16 @@ object RemoteEventRepository : EventRepository {
             else -> MemberLevel.LEVEL_3
         }
         val me = _currentMember.value
+        val myIds = setOfNotNull(
+            session.userId.takeIf { it.isNotBlank() },
+            session.userCode.takeIf { it.isNotBlank() },
+            me?.id?.takeIf { it.isNotBlank() }
+        )
         _currentMember.value = if (me != null) {
             me.copy(name = name, roleTitle = role, initials = initials)
         } else {
             Member(
-                id = session.userId,
+                id = session.userId.ifBlank { session.userCode },
                 name = name,
                 roleTitle = role,
                 initials = initials,
@@ -489,19 +556,66 @@ object RemoteEventRepository : EventRepository {
             )
         }
         val ev = _currentEvent.value ?: return
-        val uid = session.userId
-        val ucode = session.userCode
-        val hasMe = ev.members.any { it.id == uid || it.id == ucode }
+        // Cập nhật đúng 1 thành viên hiện tại — tránh thêm bản ghi trùng khi id/userCode lệch
+        val matched = ev.members.any { it.id in myIds }
         _currentEvent.value = ev.copy(
-            members = if (hasMe) {
+            members = if (matched) {
                 ev.members.map { m ->
-                    if (m.id == uid || m.id == ucode) m.copy(name = name, roleTitle = role, initials = initials)
+                    if (m.id in myIds) m.copy(name = name, roleTitle = role, initials = initials)
                     else m
+                }
+            } else if (me != null) {
+                // Có currentMember nhưng list chưa có → chỉ thêm 1 lần theo id của me
+                val already = ev.members.any { it.id == me.id }
+                if (already) {
+                    ev.members.map { m ->
+                        if (m.id == me.id) m.copy(name = name, roleTitle = role, initials = initials) else m
+                    }
+                } else {
+                    ev.members + listOf(
+                        me.copy(name = name, roleTitle = role, initials = initials)
+                    )
                 }
             } else {
                 ev.members + listOf(
-                    Member(id = uid, name = name, roleTitle = role, initials = initials, level = level, isOnline = true)
+                    Member(
+                        id = session.userId.ifBlank { session.userCode },
+                        name = name,
+                        roleTitle = role,
+                        initials = initials,
+                        level = level,
+                        isOnline = true
+                    )
                 )
+            }
+        )
+    }
+
+    override fun updateLocalLevel(level: Int) {
+        val normalized = level.coerceIn(1, 3)
+        val session = EventSession.getSession() ?: return
+        // Không cho tự nâng lên Cấp 1
+        val safeLevel = if (session.level == 1) 1 else normalized.coerceIn(2, 3)
+        val updated = session.copy(level = safeLevel)
+        appContext?.let { EventSession.saveSession(it, updated) }
+        val memberLevel = when (safeLevel) {
+            1 -> MemberLevel.LEVEL_1
+            2 -> MemberLevel.LEVEL_2
+            else -> MemberLevel.LEVEL_3
+        }
+        val me = _currentMember.value
+        if (me != null) {
+            _currentMember.value = me.copy(level = memberLevel)
+        }
+        val ev = _currentEvent.value ?: return
+        val myIds = setOfNotNull(
+            session.userId.takeIf { it.isNotBlank() },
+            session.userCode.takeIf { it.isNotBlank() },
+            me?.id?.takeIf { it.isNotBlank() }
+        )
+        _currentEvent.value = ev.copy(
+            members = ev.members.map { m ->
+                if (m.id in myIds) m.copy(level = memberLevel) else m
             }
         )
     }

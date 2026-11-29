@@ -106,9 +106,9 @@ fun CreateEventScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipboardManager = LocalClipboardManager.current
-    var eventName by rememberSaveable { mutableStateOf("Đêm nhạc Chào Tân sinh viên") }
-    var displayName by rememberSaveable { mutableStateOf("Lâm Phong") }
-    var roleTitle by rememberSaveable { mutableStateOf("Tổng đạo diễn") }
+    var eventName by rememberSaveable { mutableStateOf("") }
+    var displayName by rememberSaveable { mutableStateOf("") }
+    var roleTitle by rememberSaveable { mutableStateOf("") }
     var adminCode by rememberSaveable { mutableStateOf("") }
     var createdPin by rememberSaveable { mutableStateOf("") }
     var showSuccessSheet by rememberSaveable { mutableStateOf(false) }
@@ -153,19 +153,22 @@ fun CreateEventScreen(
                 EventFieldLabel("Tên sự kiện")
                 EventNameInput(
                     value = eventName,
-                    onValueChange = { eventName = it }
+                    onValueChange = { eventName = it },
+                    placeholder = "VD: Đêm nhạc Chào Tân sinh viên"
                 )
 
                 EventFieldLabel("Tên của bạn")
                 EventNameInput(
                     value = displayName,
-                    onValueChange = { displayName = it }
+                    onValueChange = { displayName = it },
+                    placeholder = "VD: Lâm Phong"
                 )
 
                 EventFieldLabel("Chức vụ")
                 EventNameInput(
                     value = roleTitle,
-                    onValueChange = { roleTitle = it }
+                    onValueChange = { roleTitle = it },
+                    placeholder = "VD: Tổng đạo diễn"
                 )
 
                 Row(
@@ -365,7 +368,8 @@ private fun EventFieldLabel(text: String) {
 @Composable
 private fun EventNameInput(
     value: String,
-    onValueChange: (String) -> Unit
+    onValueChange: (String) -> Unit,
+    placeholder: String = ""
 ) {
     val shape = RoundedCornerShape(18.dp)
     BasicTextField(
@@ -380,7 +384,19 @@ private fun EventNameInput(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         singleLine = true,
         textStyle = DamType.Input.copy(color = TextPrimary),
-        cursorBrush = SolidColor(AccentCyan)
+        cursorBrush = SolidColor(AccentCyan),
+        decorationBox = { innerTextField ->
+            Box {
+                if (value.isEmpty() && placeholder.isNotEmpty()) {
+                    Text(
+                        text = placeholder,
+                        color = TextSecondary.copy(alpha = 0.55f),
+                        style = DamType.Input
+                    )
+                }
+                innerTextField()
+            }
+        }
     )
 }
 
