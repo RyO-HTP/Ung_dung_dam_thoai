@@ -62,94 +62,114 @@ fun QrCameraScanner(
     var cameraInstance by remember { mutableStateOf<Camera?>(null) }
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
 
-    DisposableEffect(context, lifecycleOwner, torchEnabled) {
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-        val listener = Runnable {
-            try {
-                val cameraProvider = cameraProviderFuture.get()
-                val preview = Preview.Builder().build()
-                val imageAnalyzer = ImageAnalysis.Builder()
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                    .build()
+    AndroidView(
+        factory = { ctx ->
+            PreviewView(ctx).apply {
+                scaleType = PreviewView.ScaleType.FILL_CENTER
+            }.also { previewView ->
+                val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+                cameraProviderFuture.addListener({
+                    try {
+                        val cameraProvider = cameraProviderFuture.get()
+                        val preview = Preview.Builder().build().also {
+                            it.setSurfaceProvider(previewView.surfaceProvider)
+                        }
+                        val imageAnalyzer = ImageAnalysis.Builder()
+                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                            .build()
 
-                val options = BarcodeScannerOptions.Builder()
-                    .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
-                    .build()
-                val scanner = BarcodeScanning.getClient(options)
+                        val options = BarcodeScannerOptions.Builder()
+                            .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                            .build()
+                        val scanner = BarcodeScanning.getClient(options)
 
-                var lastDetectedValue: String? = null
-                var lastDetectedTime = 0L
-                var isDetected = false
+                        var lastDetectedValue: String? = null
+                        var lastDetectedTime = 0L
+                        var isDetected = false
 
-                imageAnalyzer.setAnalyzer(cameraExecutor) { imageProxy ->
-                    if (isDetected) {
-                        imageProxy.close()
-                        return@setAnalyzer
-                    }
+                        imageAnalyzer.setAnalyzer(cameraExecutor) { imageProxy ->
+                            if (isDetected) {
+                                imageProxy.close()
+                                return@setAnalyzer
+                            }
 
-                    val mediaImage = imageProxy.image
-                    if (mediaImage != null) {
-                        val inputImage = InputImage.fromMediaImage(
-                            mediaImage,
-                            imageProxy.imageInfo.rotationDegrees
-                        )
-                        scanner.process(inputImage)
-                            .addOnSuccessListener { barcodes ->
-                                val qrCode = barcodes.firstOrNull { it.format == Barcode.FORMAT_QR_CODE }
-                                val rawValue = qrCode?.rawValue
-                                if (!rawValue.isNullOrBlank()) {
-                                    val now = System.currentTimeMillis()
-                                    if (rawValue != lastDetectedValue || (now - lastDetectedTime) > 2000) {
-                                        lastDetectedValue = rawValue
-                                        lastDetectedTime = now
-                                        isDetected = true
-                                        onQrDetected(rawValue)
+                            val mediaImage = imageProxy.image
+                            if (mediaImage != null) {
+                                val inputImage = InputImage.fromMediaImage(
+                                    mediaImage,
+                                    imageProxy.imageInfo.rotationDegrees
+                                )
+                                scanner.process(inputImage)
+                                    .addOnSuccessListener { barcodes ->
+                                        val qrCode = barcodes.firstOrNull { it.format == Barcode.FORMAT_QR_CODE }
+                                        val rawValue = qrCode?.rawValue
+                                        if (!rawValue.isNullOrBlank()) {
+                                            val now = System.currentTimeMillis()
+                                            if (rawValue != lastDetectedValue || (now - lastDetectedTime) > 2000) {
+                                                lastDetectedValue = rawValue
+                                                lastDetectedTime = now
+                                                isDetected = true
+                                                onQrDetected(rawValue)
+                                            }
+                                        }
                                     }
-                                }
-                            }
-                            .addOnFailureListener { exception ->
-                                Log.e("QrCameraScanner", "Lỗi phân tích hình ảnh camera: ${exception.message}", exception)
-                            }
-                            .addOnCompleteListener {
+                                    .addOnFailureListener { exception ->
+                                        Log.e("QrCameraScanner", "Lỗi phân tích hình ảnh camera: ${exception.message}", exception)
+                                    }
+                                    .addOnCompleteListener {
+                                        imageProxy.close()
+                                    }
+                            } else {
                                 imageProxy.close()
                             }
-                    } else {
-                        imageProxy.close()
+                        }
+
+                        val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
+                        cameraProvider.unbindAll()
+                        val camera = cameraProvider.bindToLifecycle(
+                            lifecycleOwner,
+                            cameraSelector,
+                            preview,
+                            imageAnalyzer
+                        )
+                        cameraInstance = camera
+
+                        val hasFlash = camera.cameraInfo.hasFlashUnit()
+                        onTorchAvailable(hasFlash)
+                        if (hasFlash) {
+                            try {
+                                camera.cameraControl.enableTorch(torchEnabled)
+                            } catch (e: Exception) {
+                                Log.e("QrCameraScanner", "Không bật được đèn pin: ${e.message}")
+                            }
+                        }
+                    } catch (exception: Exception) {
+                        Log.e("QrCameraScanner", "Không mở được camera: ${exception.message}", exception)
+                        onError("Không mở được camera. Bạn có thể chọn ảnh QR từ thư viện.")
                     }
-                }
-
-                val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
-                cameraProvider.unbindAll()
-                val camera = cameraProvider.bindToLifecycle(
-                    lifecycleOwner,
-                    cameraSelector,
-                    preview,
-                    imageAnalyzer
-                )
-                cameraInstance = camera
-
-                val hasFlash = camera.cameraInfo.hasFlashUnit()
-                onTorchAvailable(hasFlash)
-                if (hasFlash) {
+                }, ContextCompat.getMainExecutor(ctx))
+            }
+        },
+        modifier = modifier,
+        update = { _ ->
+            cameraInstance?.let { camera ->
+                if (camera.cameraInfo.hasFlashUnit()) {
                     try {
                         camera.cameraControl.enableTorch(torchEnabled)
                     } catch (e: Exception) {
-                        Log.e("QrCameraScanner", "Không bật được đèn pin: ${e.message}")
+                        Log.e("QrCameraScanner", "Không cập nhật được đèn pin: ${e.message}")
                     }
                 }
-            } catch (exception: Exception) {
-                Log.e("QrCameraScanner", "Không mở được camera: ${exception.message}", exception)
-                onError("Không mở được camera. Bạn có thể chọn ảnh QR từ thư viện.")
             }
         }
+    )
 
-        cameraProviderFuture.addListener(listener, ContextCompat.getMainExecutor(context))
-
+    DisposableEffect(Unit) {
         onDispose {
             try {
-                val cameraProvider = cameraProviderFuture.get()
-                cameraProvider.unbindAll()
+                val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+                cameraProviderFuture.get().unbindAll()
             } catch (e: Exception) {
                 // Ignore
             }
@@ -160,23 +180,4 @@ fun QrCameraScanner(
             }
         }
     }
-
-    AndroidView(
-        factory = { ctx ->
-            PreviewView(ctx).apply {
-                scaleType = PreviewView.ScaleType.FILL_CENTER
-            }
-        },
-        modifier = modifier,
-        update = { previewView ->
-            val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-            try {
-                val cameraProvider = cameraProviderFuture.get()
-                val preview = Preview.Builder().build()
-                preview.setSurfaceProvider(previewView.surfaceProvider)
-            } catch (e: Exception) {
-                Log.e("QrCameraScanner", "Lỗi update PreviewView: ${e.message}", e)
-            }
-        }
-    )
 }

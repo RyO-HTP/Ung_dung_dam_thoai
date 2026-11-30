@@ -43,7 +43,7 @@ object EventSession {
     fun init(context: Context) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val json = prefs.getString(KEY_SESSION_JSON, null)
-        cachedSession = if (!json.isNullOrBlank()) {
+        var session = if (!json.isNullOrBlank()) {
             try {
                 gson.fromJson(json, SessionData::class.java)
             } catch (e: Exception) {
@@ -52,20 +52,43 @@ object EventSession {
         } else {
             null
         }
-        _sessionFlow.value = cachedSession
-        _sessionState.tryEmit(cachedSession)
+        val savedName = com.example.damthoai.data.AppStartPrefs.getUserName(context)
+        val savedRole = com.example.damthoai.data.AppStartPrefs.getRoleTitle(context)
+        if (session != null) {
+            if (!savedName.isNullOrBlank() || !savedRole.isNullOrBlank()) {
+                session = session.copy(
+                    displayName = savedName.takeIf { !it.isNullOrBlank() } ?: session.displayName,
+                    roleTitle = savedRole.takeIf { !it.isNullOrBlank() } ?: session.roleTitle
+                )
+            }
+        }
+        cachedSession = session
+        _sessionFlow.value = session
+        _sessionState.tryEmit(session)
     }
 
     fun hasSession(): Boolean = cachedSession != null
 
     fun getSession(): SessionData? = cachedSession
 
-    fun saveSession(context: Context, session: SessionData) {
-        cachedSession = session
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_SESSION_JSON, gson.toJson(session)).apply()
-        _sessionFlow.value = session
-        _sessionState.tryEmit(session)
+    fun saveSession(context: Context?, session: SessionData) {
+        val finalSession = session
+        if (context != null) {
+            com.example.damthoai.data.AppStartPrefs.setUserName(context, session.displayName)
+            com.example.damthoai.data.AppStartPrefs.setRoleTitle(context, session.roleTitle)
+        }
+        cachedSession = finalSession
+        _sessionFlow.value = finalSession
+        _sessionState.tryEmit(finalSession)
+        try {
+            RemoteEventRepository.updateLocalProfile(session.displayName, session.roleTitle)
+        } catch (_: Exception) {}
+        context?.applicationContext?.let { ctx ->
+            try {
+                val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                prefs.edit().putString(KEY_SESSION_JSON, gson.toJson(finalSession)).apply()
+            } catch (_: Exception) {}
+        }
     }
 
     /** Cập nhật kênh primary (mic) sau khi user chọn mic / switch channel. */

@@ -11,6 +11,8 @@ object AppStartPrefs {
     private const val PREFERENCES_NAME = "app_start_preferences"
     private const val KEY_ONBOARDING_DONE = "onboarding_done"
     private const val KEY_HAS_JOINED_EVENT = "has_joined_event"
+    private const val KEY_USER_NAME = "cached_user_name"
+    private const val KEY_ROLE_TITLE = "cached_role_title"
 
     /** Đọc trạng thái người dùng đã hoàn tất giới thiệu hay chưa. */
     fun isOnboardingDone(context: Context): Boolean =
@@ -28,6 +30,20 @@ object AppStartPrefs {
     /** Ghi trạng thái tham gia sự kiện. */
     fun setHasJoinedEvent(context: Context, joined: Boolean) {
         preferences(context).edit().putBoolean(KEY_HAS_JOINED_EVENT, joined).apply()
+    }
+
+    fun getUserName(context: Context): String? =
+        preferences(context).getString(KEY_USER_NAME, null)
+
+    fun setUserName(context: Context, name: String) {
+        preferences(context).edit().putString(KEY_USER_NAME, name).apply()
+    }
+
+    fun getRoleTitle(context: Context): String? =
+        preferences(context).getString(KEY_ROLE_TITLE, null)
+
+    fun setRoleTitle(context: Context, role: String) {
+        preferences(context).edit().putString(KEY_ROLE_TITLE, role).apply()
     }
 
     /** Xóa toàn bộ cờ luồng khởi động để kiểm thử lại trải nghiệm người mới. */
