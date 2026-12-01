@@ -4,119 +4,58 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
+import com.example.damthoai.platform.NetworkMonitor
 
 /**
- * TV1 - Tuần 4: Phát hiện chuyển mạng để kích hoạt Seamless Handover.
+ * Android: theo dõi đổi mạng Wi-Fi <-> 4G bằng ConnectivityManager (cài đặt [NetworkMonitor]).
  *
- * Theo dõi MẠNG MẶC ĐỊNH của hệ thống (registerDefaultNetworkCallback) thay vì mọi mạng:
- * khi đi từ vùng Wi-Fi ra 4G, Android đổi default network từ Wi-Fi sang Cellular -> ta nhận
- * onAvailable() với một Network mới. Đổi giữa 2 điểm phát Wi-Fi khác nhau cũng được tính.
- *
- * @param onNetworkChanged gọi trên main thread với loại mạng mới ("wifi" / "cellular" / "other"),
- *        đã được chống dội (debounce) để tránh ICE restart liên tục khi sóng chập chờn.
- * @param onNetworkLost gọi khi mất hoàn toàn mạng mặc định (để UI/LAN fallback xử lý).
+ * Chỉ theo dõi MẠNG MẶC ĐỊNH (mạng app đang dùng). Nếu theo dõi mọi mạng có Internet, máy vừa có
+ * Wi-Fi vừa giữ 4G chạy nền sẽ nhận onCapabilitiesChanged của cả hai (VD mỗi lần sóng 4G đổi) và
+ * tưởng nhầm là vừa đổi mạng, gây ICE Restart liên tục làm âm thanh ngắt quãng.
  */
-class NetworkChangeReceiver(
-    context: Context,
-    private val onNetworkLost: () -> Unit = {},
-    private val onNetworkChanged: (networkType: String) -> Unit
-) {
-    companion object {
-        private const val TAG = "NetworkChange"
-        private const val DEBOUNCE_MS = 800L
-    }
-
-    private val connectivityManager =
-        context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    private val mainHandler = Handler(Looper.getMainLooper())
-
-    private var currentNetwork: Network? = null
-    private var currentType: String = "none"
-    private var registered = false
-    private var pendingNotify: Runnable? = null
+class NetworkChangeReceiver(context: Context) : NetworkMonitor {
+    private val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    private var onNetworkChanged: () -> Unit = {}
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            mainHandler.post { handleDefaultNetwork(network) }
-        }
+        private var lastNetworkType: Int? = null
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-            mainHandler.post { handleDefaultNetwork(network, networkCapabilities) }
-        }
+            super.onCapabilitiesChanged(network, networkCapabilities)
+            // Mạng mặc định báo lại (VD đổi cường độ sóng) mà vẫn cùng loại: không phải đổi mạng
 
-        override fun onLost(network: Network) {
-            mainHandler.post {
-                if (network == currentNetwork) {
-                    Log.d(TAG, "Mất mạng mặc định ($currentType), chờ mạng thay thế...")
-                    currentNetwork = null
-                    currentType = "none"
-                    onNetworkLost()
-                }
+            val isWifi = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            val isCellular = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+            val currentNetworkType = when {
+                isWifi -> 1
+                isCellular -> 2
+                else -> 0
             }
+
+            // Kích hoạt Seamless Handover khi phát hiện nhảy mạng
+            if (lastNetworkType != null && lastNetworkType != currentNetworkType && currentNetworkType != 0) {
+                Log.d("NetworkChange", "Đổi mạng Wi-Fi/4G. Kích hoạt Seamless Handover...")
+                onNetworkChanged()
+            }
+            lastNetworkType = currentNetworkType
         }
     }
 
-    private fun typeOf(caps: NetworkCapabilities?): String = when {
-        caps == null -> "other"
-        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
-        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
-        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
-        else -> "other"
-    }
-
-    private fun handleDefaultNetwork(network: Network, caps: NetworkCapabilities? = null) {
-        val type = typeOf(caps ?: connectivityManager.getNetworkCapabilities(network))
-        val previous = currentNetwork
-        if (previous == network && type == currentType) return
-
-        currentNetwork = network
-        currentType = type
-
-        // Lần đầu đăng ký chỉ ghi nhận mạng hiện tại, không handover
-        if (previous == null && !hadNetworkBefore) {
-            hadNetworkBefore = true
-            Log.d(TAG, "Mạng ban đầu: $type")
-            return
-        }
-        hadNetworkBefore = true
-        if (previous == network) return // chỉ đổi capabilities trên cùng mạng
-
-        Log.d(TAG, "Đổi mạng mặc định -> $type. Kích hoạt Seamless Handover...")
-        pendingNotify?.let { mainHandler.removeCallbacks(it) }
-        val notify = Runnable { onNetworkChanged(currentType) }
-        pendingNotify = notify
-        mainHandler.postDelayed(notify, DEBOUNCE_MS)
-    }
-
-    private var hadNetworkBefore = false
-
-    /** Loại mạng hiện tại: "wifi" / "cellular" / "ethernet" / "other" / "none" */
-    val networkType: String get() = currentType
-
-    fun start() {
-        if (registered) return
+    override fun start(onNetworkChanged: () -> Unit) {
+        this.onNetworkChanged = onNetworkChanged
         try {
             connectivityManager.registerDefaultNetworkCallback(networkCallback)
-            registered = true
         } catch (e: Exception) {
-            Log.e(TAG, "Lỗi đăng ký theo dõi mạng: ${e.message}")
+            Log.e("NetworkChange", "Không theo dõi được mạng: ${e.message}")
         }
     }
 
-    fun stop() {
-        pendingNotify?.let { mainHandler.removeCallbacks(it) }
-        pendingNotify = null
-        if (!registered) return
+    override fun stop() {
         try {
             connectivityManager.unregisterNetworkCallback(networkCallback)
         } catch (e: Exception) {
-            Log.e(TAG, "Lỗi hủy đăng ký: ${e.message}")
+            Log.e("NetworkChange", "Lỗi hủy đăng ký: ${e.message}")
         }
-        registered = false
-        currentNetwork = null
-        hadNetworkBefore = false
     }
 }

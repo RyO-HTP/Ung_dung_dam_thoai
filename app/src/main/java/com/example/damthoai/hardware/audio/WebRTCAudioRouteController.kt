@@ -10,15 +10,15 @@ import com.example.damthoai.webrtc.WebRTCClient
 /**
  * =================================================================================
  * BỘ ĐIỀU KHIỂN & BẢO VỆ TUYẾN ÂM THANH THỰC TẾ (WebRTCAudioRouteController)
- * VAI TRÒ: Thành viên 2 (Tuần 2 & Tuần 4)
+ * VAI TRÒ: Thành viên 2 (Audio & WebRTC Integration) - Tuần 4
  * =================================================================================
  *
- * Triển khai interface [AudioRouteController] của TV4, kết nối thao tác chuyển tuyến
- * âm thanh (Loa ngoài, Loa trong Earpiece, Tai nghe có dây, Bluetooth SCO/BLE) và khóa
- * âm thanh bảo mật khi ngắt tai nghe với Android [AudioManager] (API 24-34+) và [WebRTCClient].
+ * Triển khai interface [AudioRouteController] của TV4, kết nối các thao tác chuyển tuyến
+ * âm thanh (Loa ngoài, Tai nghe có dây, Bluetooth SCO, Loa trong Earpiece) và khóa âm thanh
+ * bảo mật khi ngắt kết nối với AudioManager hệ thống Android và WebRTC Audio Track.
  */
 class WebRTCAudioRouteController(
-    context: Context,
+    private val context: Context,
     private val webRTCClient: WebRTCClient? = null
 ) : AudioRouteController {
 
@@ -26,29 +26,28 @@ class WebRTCAudioRouteController(
         private const val TAG = "WebRTCAudioRouteCtrl"
     }
 
-    private val audioManager =
-        context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private var activeRoute: AudioRoute = AudioRoute.SPEAKER
 
-    @Volatile
-    private var activeRoute: AudioRoute = AudioRoute.EARPIECE
-
-    override fun currentRoute(): AudioRoute = activeRoute
+    override fun currentRoute(): AudioRoute {
+        return activeRoute
+    }
 
     /**
-     * Khóa âm thanh đầu ra khi tai nghe bị rút đột ngột để chống lọt tiếng ra loa ngoài.
+     * Khóa âm thanh đầu ra khi tai nghe bị rút ra đột ngột để chống lọt tiếng bộ đàm bí mật ra ngoài.
      */
     override fun muteOutput() {
         Log.d(TAG, "[AudioRouteGuard] muteOutput: Khóa âm thanh đầu ra để bảo mật")
         webRTCClient?.setOutputMuted(true)
-        runCatching {
+        try {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        }.onFailure { e ->
-            Log.e(TAG, "Lỗi khi đặt mode communication lúc mute: ${e.message}", e)
+        } catch (e: Exception) {
+            Log.e(TAG, "Lỗi khi mute audio output: ${e.message}", e)
         }
     }
 
     /**
-     * Mở lại âm thanh đầu ra sau khi tuyến âm thanh an toàn được xác nhận.
+     * Mở lại âm thanh đầu ra sau khi tuyến âm thanh an toàn được thiết lập.
      */
     override fun unmuteOutput() {
         Log.d(TAG, "[AudioRouteGuard] unmuteOutput: Mở lại âm thanh đầu ra")
@@ -56,77 +55,68 @@ class WebRTCAudioRouteController(
     }
 
     /**
-     * Chuyển đổi tuyến phát âm thanh vật lý (hỗ trợ cả Android 12+ `setCommunicationDevice`
-     * lẫn API 24-30 `isSpeakerphoneOn` / `startBluetoothSco`).
+     * Chuyển đổi tuyến phát âm thanh vật lý theo yêu cầu người dùng hoặc hệ thống.
      */
     override fun routeTo(route: AudioRoute) {
         Log.d(TAG, "[AudioRouteGuard] routeTo: Chuyển đổi sang tuyến $route")
         activeRoute = route
         try {
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                applyRouteApi31Plus(route)
-            } else {
-                applyRouteLegacy(route)
+            WebRTCClient.setPreferredInputDevice(findInputFor(route))
+            // Android 12+: AndroidAudioRouteGuard định tuyến bằng setCommunicationDevice (chọn cả
+            // loa VÀ micro theo thiết bị). KHÔNG trộn với API cũ (setSpeakerphoneOn /
+            // startBluetoothSco): API cũ đè lên lựa chọn đó, làm micro tai nghe không thu tiếng.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return
+            @Suppress("DEPRECATION")
+            when (route) {
+                AudioRoute.SPEAKER -> {
+                    audioManager.isSpeakerphoneOn = true
+                    if (audioManager.isBluetoothScoOn) {
+                        audioManager.stopBluetoothSco()
+                        audioManager.isBluetoothScoOn = false
+                    }
+                }
+                AudioRoute.EARPIECE -> {
+                    audioManager.isSpeakerphoneOn = false
+                    if (audioManager.isBluetoothScoOn) {
+                        audioManager.stopBluetoothSco()
+                        audioManager.isBluetoothScoOn = false
+                    }
+                }
+                AudioRoute.HEADSET -> {
+                    audioManager.isSpeakerphoneOn = false
+                    if (audioManager.isBluetoothScoOn) {
+                        audioManager.stopBluetoothSco()
+                        audioManager.isBluetoothScoOn = false
+                    }
+                }
+                AudioRoute.BLUETOOTH -> {
+                    audioManager.isSpeakerphoneOn = false
+                    audioManager.startBluetoothSco()
+                    audioManager.isBluetoothScoOn = true
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Lỗi khi chuyển đổi tuyến âm thanh sang $route: ${e.message}", e)
         }
     }
 
-    private fun applyRouteApi31Plus(route: AudioRoute) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val devices = audioManager.availableCommunicationDevices
-        val targetDevice = devices.firstOrNull { device ->
-            when (route) {
-                AudioRoute.SPEAKER -> device.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                AudioRoute.EARPIECE -> device.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-                AudioRoute.HEADSET -> device.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                    device.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                    device.type == AudioDeviceInfo.TYPE_USB_HEADSET
-                AudioRoute.BLUETOOTH -> device.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                    device.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+    /** Micro tương ứng tuyến: tai nghe → micro tai nghe (USB-C / có dây / Bluetooth), còn lại → micro máy. */
+    private fun findInputFor(route: AudioRoute): AudioDeviceInfo? {
+        val inputs = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+        val wanted = when (route) {
+            AudioRoute.HEADSET -> listOf(
+                AudioDeviceInfo.TYPE_USB_HEADSET,
+                AudioDeviceInfo.TYPE_USB_DEVICE,
+                AudioDeviceInfo.TYPE_WIRED_HEADSET
+            )
+            AudioRoute.BLUETOOTH -> buildList {
+                add(AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(AudioDeviceInfo.TYPE_BLE_HEADSET)
             }
+            AudioRoute.SPEAKER, AudioRoute.EARPIECE -> listOf(AudioDeviceInfo.TYPE_BUILTIN_MIC)
         }
-
-        if (targetDevice != null) {
-            val applied = audioManager.setCommunicationDevice(targetDevice)
-            if (!applied) {
-                Log.w(TAG, "setCommunicationDevice($route) trả về false, fallback clearCommunicationDevice")
-                audioManager.clearCommunicationDevice()
-            }
-        } else if (route == AudioRoute.EARPIECE) {
-            audioManager.clearCommunicationDevice()
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun applyRouteLegacy(route: AudioRoute) {
-        when (route) {
-            AudioRoute.SPEAKER -> {
-                stopBluetoothScoIfNeeded()
-                audioManager.isSpeakerphoneOn = true
-            }
-            AudioRoute.EARPIECE,
-            AudioRoute.HEADSET -> {
-                stopBluetoothScoIfNeeded()
-                audioManager.isSpeakerphoneOn = false
-            }
-            AudioRoute.BLUETOOTH -> {
-                audioManager.isSpeakerphoneOn = false
-                if (audioManager.isBluetoothScoAvailableOffCall) {
-                    audioManager.startBluetoothSco()
-                    audioManager.isBluetoothScoOn = true
-                }
-            }
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun stopBluetoothScoIfNeeded() {
-        if (audioManager.isBluetoothScoOn) {
-            audioManager.stopBluetoothSco()
-            audioManager.isBluetoothScoOn = false
-        }
+        // Tai nghe có dây không mic (TYPE_WIRED_HEADPHONES) → null: để hệ thống dùng micro máy
+        return wanted.firstNotNullOfOrNull { type -> inputs.firstOrNull { it.type == type } }
     }
 }

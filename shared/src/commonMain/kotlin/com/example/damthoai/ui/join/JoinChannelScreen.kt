@@ -1,0 +1,622 @@
+package com.example.damthoai.ui.join
+
+import org.jetbrains.compose.resources.DrawableResource
+import com.example.damthoai.ui.components.AppToast
+import com.example.damthoai.util.Log
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import org.jetbrains.compose.resources.painterResource
+import androidx.compose.ui.text.style.TextAlign
+import org.jetbrains.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.damthoai.resources.*
+import com.example.damthoai.data.AppStartPrefs
+import com.example.damthoai.permission.AppPermission
+import com.example.damthoai.platform.LocalPlatformUi
+import com.example.damthoai.permission.PermissionState
+import com.example.damthoai.ui.components.BackButton
+import com.example.damthoai.ui.components.DamThoaiBackground
+import com.example.damthoai.ui.components.PrimaryButton
+import com.example.damthoai.ui.theme.AccentCyan
+import com.example.damthoai.ui.theme.ButtonShape
+import com.example.damthoai.ui.theme.CameraBadgeBg
+import com.example.damthoai.ui.theme.DamType
+import com.example.damthoai.ui.theme.DamThoaiTheme
+import com.example.damthoai.ui.theme.GlassBg
+import com.example.damthoai.ui.theme.GlassBorder
+import com.example.damthoai.ui.theme.LcdBg
+import com.example.damthoai.ui.theme.LcdBorder
+import com.example.damthoai.ui.theme.PillShape
+import com.example.damthoai.ui.theme.PrimaryBrush
+import com.example.damthoai.ui.theme.QrBlock
+import com.example.damthoai.ui.theme.QrFrame
+import com.example.damthoai.ui.theme.TagCyanBg
+import com.example.damthoai.ui.theme.TextPrimary
+import com.example.damthoai.ui.theme.TextSecondary
+import com.example.damthoai.ui.theme.Transparent
+
+@Composable
+fun JoinChannelScreen(
+    onBack: () -> Unit,
+    onSuccessJoin: () -> Unit,
+    onNavigateToCreateEvent: () -> Unit,
+    modifier: Modifier = Modifier,
+    onJoinError: () -> Unit = {},
+    initialTab: Int = 0
+) {
+    JoinChannelScreenContent(
+        onBack = onBack,
+        onSuccessJoin = onSuccessJoin,
+        onNavigateToCreateEvent = onNavigateToCreateEvent,
+        onJoinError = onJoinError,
+        modifier = modifier,
+        initialTab = initialTab
+    )
+}
+
+@Composable
+private fun JoinChannelScreenContent(
+    onBack: () -> Unit,
+    onSuccessJoin: () -> Unit,
+    onNavigateToCreateEvent: () -> Unit,
+    onJoinError: () -> Unit,
+    modifier: Modifier = Modifier,
+    initialTab: Int = 0,
+    cameraGranted: Boolean? = null,
+    initialPin: String = ""
+) {
+    val platformUi = LocalPlatformUi.current
+    var selectedTab by remember { mutableStateOf(initialTab) }
+    var realCameraState by remember {
+        mutableStateOf(platformUi.checkPermission(AppPermission.CAMERA))
+    }
+    var hasBeenRequested by remember { mutableStateOf(false) }
+
+    // Quay lại từ màn Cài đặt hệ thống: đọc lại trạng thái quyền camera
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                realCameraState = platformUi.checkPermission(AppPermission.CAMERA)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val requestCamera = platformUi.rememberPermissionRequester(AppPermission.CAMERA) { state ->
+        hasBeenRequested = true
+        realCameraState = state
+    }
+
+    val isCameraGranted = cameraGranted ?: (realCameraState == PermissionState.GRANTED)
+    val isPermanentlyDenied = realCameraState == PermissionState.PERMANENTLY_DENIED
+
+    val handleScanFrameClick: () -> Unit = {
+        if (isCameraGranted) {
+            onSuccessJoin()
+        } else if (isPermanentlyDenied) {
+            platformUi.openAppSettings()
+        } else {
+            requestCamera()
+        }
+    }
+
+    DamThoaiBackground(modifier = modifier) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp)
+        ) {
+            com.example.damthoai.ui.components.IosNavBar(title = "Vào kênh", onBack = onBack)
+            Spacer(Modifier.height(4.dp))
+            com.example.damthoai.ui.components.IosSegmented(
+                options = listOf("Quét QR", "Nhập mã"),
+                selected = selectedTab,
+                onSelect = { selectedTab = it }
+            )
+            Spacer(Modifier.height(12.dp))
+
+            Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
+                if (selectedTab == 0) {
+                    QrScanTab(
+                        isCameraGranted = isCameraGranted,
+                        hasBeenRequested = hasBeenRequested,
+                        isPermanentlyDenied = isPermanentlyDenied,
+                        onScanFrameClick = handleScanFrameClick,
+                        onOpenSettings = { platformUi.openAppSettings() },
+                        onQrScanned = { onSuccessJoin() }
+                    )
+                } else {
+                    PinInputTab(
+                        initialPin = initialPin,
+                        onPinSubmit = { pin ->
+                            val cleanPin = pin.replace(" ", "")
+                            if (cleanPin.length == 6 && cleanPin.all { it.isDigit() }) {
+                                // Tên sự kiện thật sẽ do server (ban tổ chức) gửi về sau khi kết nối
+                                com.example.damthoai.service.DamThoaiCallManager.getInstance()
+                                    .joinEvent(pin = cleanPin, eventNameHint = null, asOrganizer = false)
+                                onSuccessJoin()
+                            } else {
+                                onJoinError()
+                            }
+                        }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+            com.example.damthoai.ui.components.IosButton(
+                text = "Tạo sự kiện mới",
+                onClick = onNavigateToCreateEvent,
+                filled = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun OutlinedCyanButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 54.dp,
+    iconRes: DrawableResource? = null
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val shape = ButtonShape
+    val backgroundColor = if (isPressed) AccentCyan.copy(alpha = 0.15f) else TagCyanBg
+
+    Box(
+        modifier = modifier
+            .heightIn(min = maxOf(height, 54.dp))
+            .clip(shape)
+            .background(backgroundColor)
+            .border(1.5.dp, AccentCyan, shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (iconRes != null) {
+                Icon(
+                    painter = painterResource(iconRes),
+                    contentDescription = null,
+                    tint = AccentCyan,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = text,
+                style = DamType.Button,
+                color = AccentCyan,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun JoinTabs(selectedTab: Int, onSelectTab: (Int) -> Unit) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(50.dp)
+            .clip(PillShape)
+            .background(GlassBg)
+            .border(1.dp, GlassBorder, PillShape)
+            .padding(4.dp)
+    ) {
+        Row(Modifier.fillMaxSize()) {
+            JoinTab(
+                text = "Quét QR",
+                icon = Res.drawable.ic_qr,
+                selected = selectedTab == 0,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelectTab(0) }
+            )
+            JoinTab(
+                text = "Nhập tần số",
+                icon = Res.drawable.ic_radio,
+                selected = selectedTab == 1,
+                modifier = Modifier.weight(1f),
+                onClick = { onSelectTab(1) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun JoinTab(text: String, icon: DrawableResource, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    Row(
+        modifier = modifier.fillMaxSize()
+            .clip(PillShape)
+            .background(if (selected) PrimaryBrush else Brush.linearGradient(listOf(Transparent, Transparent)))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = null,
+            tint = if (selected) TextPrimary else TextSecondary,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.size(8.dp))
+        Text(text, color = if (selected) TextPrimary else TextSecondary, style = DamType.Button)
+    }
+}
+
+@Composable
+private fun QrScanTab(
+    isCameraGranted: Boolean,
+    hasBeenRequested: Boolean,
+    isPermanentlyDenied: Boolean,
+    onScanFrameClick: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onQrScanned: () -> Unit
+) {
+    val platformUi = LocalPlatformUi.current
+    if (isCameraGranted) {
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(androidx.compose.ui.graphics.Color(0xFF111111)),
+                contentAlignment = Alignment.Center
+            ) {
+                platformUi.QrCameraScanner(
+                    onQrDetected = { rawQr ->
+                        // QR kênh kèm vai trò: vào đúng kênh, đúng vai trò (trưởng ban / trưởng nhóm / thành viên)
+                        if (com.example.damthoai.data.qr.QrJoin.join(rawQr)) onQrScanned()
+                    },
+                    onError = { err -> Log.e("QrScanTab", err) },
+                    torchEnabled = false,
+                    onTorchAvailable = {},
+                    modifier = Modifier.fillMaxSize()
+                )
+                ScannerCorners(Modifier.size(220.dp))
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "Tên kênh và vai trò được gán tự động theo mã QR do chủ sự kiện cấp.",
+                color = TextSecondary,
+                style = com.example.damthoai.ui.components.IosType.Footnote,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(0.85f)
+            )
+        }
+    } else {
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(GlassBg)
+                    .clickable(onClick = onScanFrameClick),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 24.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .size(98.dp)
+                            .clip(CircleShape)
+                            .background(CameraBadgeBg)
+                            .border(1.dp, AccentCyan.copy(alpha = 0.4f), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(Res.drawable.ic_cam),
+                            contentDescription = null,
+                            tint = AccentCyan,
+                            modifier = Modifier.size(42.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    Text(
+                        "Cần quyền Camera để quét QR",
+                        color = TextPrimary,
+                        style = DamType.Title20,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    when {
+                        isPermanentlyDenied -> {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    "Quyền camera đang bị tắt",
+                                    color = TextSecondary,
+                                    style = DamType.Body14Line21,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "Mở cài đặt",
+                                    color = AccentCyan,
+                                    style = DamType.Body14Bold,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(onClick = onOpenSettings)
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        hasBeenRequested -> {
+                            Text(
+                                "Cần quyền camera để quét mã. Chạm để thử lại.",
+                                color = TextSecondary,
+                                style = DamType.Body14Line21,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        else -> {
+                            Text(
+                                "Camera chỉ dùng để đọc mã QR của bạn, app không ghi hình.\nChạm để cho phép camera",
+                                color = TextSecondary,
+                                style = DamType.Body14Line21,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "Chạm vào khung phía trên để cấp quyền và quét mã QR.",
+                color = TextSecondary,
+                style = DamType.Body13_5Line20,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(0.85f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ScannerCorners(modifier: Modifier = Modifier) {
+    val cornerColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.9f)
+    Canvas(modifier) {
+        val length = 52.dp.toPx()
+        val stroke = 4.dp.toPx()
+        val w = size.width
+        val h = size.height
+        drawLine(cornerColor, Offset(0f, 0f), Offset(length, 0f), stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(cornerColor, Offset(0f, 0f), Offset(0f, length), stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(cornerColor, Offset(w, 0f), Offset(w - length, 0f), stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(cornerColor, Offset(w, 0f), Offset(w, length), stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(cornerColor, Offset(0f, h), Offset(length, h), stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(cornerColor, Offset(0f, h), Offset(0f, h - length), stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(cornerColor, Offset(w, h), Offset(w - length, h), stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        drawLine(cornerColor, Offset(w, h), Offset(w, h - length), stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun ScanLine(modifier: Modifier = Modifier) {
+    val transition = rememberInfiniteTransition(label = "scan-line")
+    val progress by transition.animateFloat(
+        initialValue = -100f,
+        targetValue = 100f,
+        animationSpec = infiniteRepeatable(tween(2000, easing = LinearEasing), RepeatMode.Reverse),
+        label = "scan-progress"
+    )
+    Box(
+        modifier = modifier.offset(y = progress.dp).height(4.dp)
+            .background(Brush.horizontalGradient(listOf(Transparent, AccentCyan, Transparent)))
+    )
+}
+
+@Composable
+fun QrScannerView(onQrScanned: (String) -> Unit, modifier: Modifier = Modifier) {
+    val qrBlock = QrBlock
+    val qrFrame = QrFrame
+    Box(
+        modifier = modifier.clickable { onQrScanned("MOCK_QR_EVENT_889900") },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val unit = size.width / 7f
+            val blocks = listOf(
+                Triple(0, 0, 3), Triple(4, 0, 1), Triple(1, 1, 1), Triple(2, 2, 1),
+                Triple(4, 2, 2), Triple(0, 4, 1), Triple(2, 4, 2), Triple(5, 4, 1),
+                Triple(0, 5, 2), Triple(3, 5, 1), Triple(5, 6, 1)
+            )
+            blocks.forEach { (x, y, width) ->
+                drawRoundRect(
+                    qrBlock,
+                    topLeft = Offset(x * unit, y * unit),
+                    size = androidx.compose.ui.geometry.Size(width * unit - 3.dp.toPx(), width * unit - 3.dp.toPx()),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx())
+                )
+            }
+            listOf(Offset(0f, 0f), Offset(size.width - 48.dp.toPx(), 0f), Offset(0f, size.height - 48.dp.toPx())).forEach {
+                drawRoundRect(
+                    color = qrFrame,
+                    topLeft = it,
+                    size = androidx.compose.ui.geometry.Size(48.dp.toPx(), 48.dp.toPx()),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(5.dp.toPx()),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(4.dp.toPx())
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PinInputTab(initialPin: String, onPinSubmit: (String) -> Unit) {
+    var pinDigits by remember { mutableStateOf(initialPin.take(6)) }
+    val pal = com.example.damthoai.ui.theme.Pal
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(8.dp))
+        Text("Mã sự kiện 6 số", color = pal.secondaryLabel, style = com.example.damthoai.ui.components.IosType.Subhead)
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (index in 0 until 6) {
+                val focused = index == pinDigits.length
+                Box(
+                    Modifier
+                        .size(width = 42.dp, height = 54.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(pal.cell)
+                        .border(if (focused) 1.5.dp else 0.dp, if (focused) pal.tint else Transparent, RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        pinDigits.getOrNull(index)?.toString() ?: "",
+                        color = pal.label,
+                        style = com.example.damthoai.ui.components.IosType.Title2
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        PrimaryButton(
+            text = "Vào sự kiện",
+            enabled = pinDigits.length == 6,
+            onClick = { onPinSubmit(pinDigits) },
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(Modifier.height(16.dp))
+        GlassKeypad(
+            onDigitClick = { if (pinDigits.length < 6) pinDigits += it },
+            onDeleteClick = { if (pinDigits.isNotEmpty()) pinDigits = pinDigits.dropLast(1) },
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun GlassKeypad(
+    onDigitClick: (String) -> Unit,
+    onDeleteClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val pal = com.example.damthoai.ui.theme.Pal
+    val keys = listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), listOf("", "0", "⌫"))
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom)) {
+        keys.forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { key ->
+                    val isDigit = key.isNotEmpty() && key != "⌫"
+                    Box(
+                        Modifier.weight(1f).height(48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isDigit) pal.cell else Transparent)
+                            .clickable(enabled = key.isNotEmpty()) {
+                                if (key == "⌫") onDeleteClick() else onDigitClick(key)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (key == "⌫") {
+                            Icon(
+                                painter = painterResource(Res.drawable.ic_del),
+                                contentDescription = "Xóa số",
+                                tint = pal.label,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        } else if (key.isNotEmpty()) {
+                            Text(key, color = pal.label, style = com.example.damthoai.ui.components.IosType.Title2)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Preview
+@Composable
+private fun JoinQrSmallScreenPreview() {
+    DamThoaiTheme {
+        JoinChannelScreenContent({}, {}, {}, {}, initialTab = 0, cameraGranted = true)
+    }
+}
+
+@Preview
+@Composable
+private fun JoinQrPreview() {
+    DamThoaiTheme {
+        JoinChannelScreenContent({}, {}, {}, {}, initialTab = 0, cameraGranted = true)
+    }
+}
+
+@Preview
+@Composable
+private fun JoinQrNoCameraPreview() {
+    DamThoaiTheme {
+        JoinChannelScreenContent({}, {}, {}, {}, initialTab = 0, cameraGranted = false)
+    }
+}
+
+@Preview
+@Composable
+private fun JoinPinPreview() {
+    DamThoaiTheme {
+        JoinChannelScreenContent({}, {}, {}, {}, initialTab = 1, initialPin = "24082")
+    }
+}

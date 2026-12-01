@@ -10,10 +10,25 @@ design/
 .vscode/
 __pycache__/
 *.pyc
+# File riêng của Visual Studio và file chạy Go đã build (tạo lại bằng go build)
+.vs/
+backend-tv5/bin/
+
+# iOS (Xcode project sinh bằng XcodeGen, file build)
+iosApp/iosApp.xcodeproj/
+iosApp/build/
+iosApp/iosApp/Info.plist
+iosApp/iosApp/iosApp.entitlements
+xcuserdata/
+*.xcworkspace/xcuserdata/
 .kotlin/
 
-# Biến môi trường chứa tài khoản/khoá bí mật (mẫu nằm ở .env.example)
+# Trạng thái signaling server (sự kiện, mã quản trị, người bị xoá)
+server_state.json
+server_state.json.tmp
+.superpowers/
+
+# Biến môi trường chứa tài khoản bí mật (mẫu nằm ở .env.example)
 .env
 .env.*
 !.env.example
-backend-tv5/*.exe

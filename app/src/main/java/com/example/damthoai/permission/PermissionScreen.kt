@@ -36,6 +36,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -233,7 +235,7 @@ fun PermissionScreen(
                 Text(
                     text = androidx.compose.ui.res.stringResource(
                         R.string.perm_permanently_denied_message,
-                        androidx.compose.ui.res.stringResource(permission.titleRes)
+                        permission.title
                     )
                 )
             },
@@ -287,128 +289,59 @@ private fun PermissionScreenContent(
         }
     }
 
-    DamThoaiBackground(modifier = modifier) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, top = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Column(modifier = Modifier.padding(top = 8.dp)) {
-                Text("Bước cuối cùng", style = DamType.Title, color = TextPrimary)
-                Text(
-                    "Cấp quyền để bộ đàm hoạt động trơn tru.",
-                    modifier = Modifier.padding(top = 8.dp),
-                    style = DamType.Body,
-                    color = TextSecondary
-                )
+    val pal = com.example.damthoai.ui.theme.Pal
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(pal.groupedBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(bottom = 16.dp)
+    ) {
+        com.example.damthoai.ui.components.IosLargeTitle("Cấp quyền", subtitle = { Text("Để bộ đàm hoạt động trơn tru", style = com.example.damthoai.ui.components.IosType.Subhead, color = pal.secondaryLabel) })
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
+            Spacer(Modifier.height(8.dp))
+            com.example.damthoai.ui.components.IosGroup {
+                PermissionRow(R.drawable.ic_mic, pal.green, "Micro", "Để mọi người nghe bạn nói · bắt buộc",
+                    states[AppPermission.AUDIO] == PermissionState.GRANTED) { handlePermissionClick(AppPermission.AUDIO) }
+                PermissionRow(R.drawable.ic_bell, pal.red, "Thông báo", "Nhận cảnh báo khẩn cấp",
+                    states[AppPermission.NOTIFICATION] == PermissionState.GRANTED) { handlePermissionClick(AppPermission.NOTIFICATION) }
+                PermissionRow(R.drawable.ic_bt, pal.tint, "Bluetooth & thiết bị ở gần", "Tai nghe, kết nối ngang hàng",
+                    states[AppPermission.BLUETOOTH] == PermissionState.GRANTED) { handlePermissionClick(AppPermission.BLUETOOTH) }
+                PermissionRow(R.drawable.ic_zap, pal.orange, "Chạy nền", "Giữ app hoạt động khi tắt màn hình",
+                    states[AppPermission.BACKGROUND] == PermissionState.GRANTED, showDivider = false) { handlePermissionClick(AppPermission.BACKGROUND) }
             }
-
-            PermissionRow(
-                icon = R.drawable.ic_mic,
-                title = "Micro",
-                description = "Để mọi người nghe bạn nói",
-                required = true,
-                granted = states[AppPermission.AUDIO] == PermissionState.GRANTED
-            ) { handlePermissionClick(AppPermission.AUDIO) }
-
-            PermissionRow(
-                icon = R.drawable.ic_bell,
-                title = "Thông báo",
-                description = "Nhận cảnh báo khẩn cấp",
-                granted = states[AppPermission.NOTIFICATION] == PermissionState.GRANTED
-            ) { handlePermissionClick(AppPermission.NOTIFICATION) }
-
-            PermissionRow(
-                icon = R.drawable.ic_bt,
-                title = "Bluetooth và thiết bị ở gần",
-                description = "Tai nghe, kết nối ngang hàng",
-                granted = states[AppPermission.BLUETOOTH] == PermissionState.GRANTED
-            ) { handlePermissionClick(AppPermission.BLUETOOTH) }
-
-            PermissionRow(
-                icon = R.drawable.ic_zap,
-                title = "Chạy nền",
-                description = "Giữ app hoạt động khi tắt màn hình",
-                granted = states[AppPermission.BACKGROUND] == PermissionState.GRANTED
-            ) { handlePermissionClick(AppPermission.BACKGROUND) }
-
-            Text(
-                text = "Camera sẽ được hỏi khi bạn quét mã QR lần đầu.",
-                style = DamType.Small,
-                color = TextSecondary
-            )
-
-            Spacer(Modifier.weight(1f))
-            PrimaryButton(
-                text = "Tiếp tục",
-                onClick = onContinue,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 26.dp)
-            )
+            com.example.damthoai.ui.components.IosSectionFooter("Camera sẽ được hỏi khi bạn quét mã QR lần đầu.")
         }
+        com.example.damthoai.ui.components.IosButton("Tiếp tục", onClick = onContinue)
     }
 }
 
 @Composable
 private fun PermissionRow(
     icon: Int,
+    color: androidx.compose.ui.graphics.Color,
     title: String,
     description: String,
     granted: Boolean,
-    required: Boolean = false,
+    showDivider: Boolean = true,
     onClick: () -> Unit
 ) {
-    GlassCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .clickable(onClick = onClick),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(14.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    com.example.damthoai.ui.components.IosRow(
+        title = title,
+        subtitle = description,
+        showDivider = showDivider,
+        onClick = onClick,
+        leading = {
             Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(PureWhite.copy(alpha = 0.09f)),
+                modifier = Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).background(color),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    painter = painterResource(icon),
-                    contentDescription = null,
-                    tint = TextPrimary,
-                    modifier = Modifier.size(20.dp)
-                )
+                Icon(painterResource(icon), contentDescription = null, tint = PureWhite, modifier = Modifier.size(18.dp))
             }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 10.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, style = DamType.Heading, color = TextPrimary)
-                    if (required) {
-                        Spacer(Modifier.width(6.dp))
-                        TagLabel("BẮT BUỘC", AccentRed)
-                    }
-                }
-                Text(
-                    description,
-                    modifier = Modifier.padding(top = 2.dp),
-                    style = DamType.Muted,
-                    color = TextSecondary
-                )
-            }
-            KitSwitch(
-                checked = granted,
-                onCheckedChange = { onClick() }
-            )
-        }
-    }
+        },
+        trailing = { KitSwitch(checked = granted, onCheckedChange = { onClick() }) }
+    )
 }
 
 @Preview(widthDp = 390, heightDp = 844, showBackground = true)

@@ -1,11 +1,12 @@
 plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.compose.compiler)
 }
 
 android {
     namespace = "com.example.damthoai"
-    compileSdk = 34
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.example.damthoai"
@@ -14,21 +15,35 @@ android {
         versionCode = 1
         versionName = "1.0"
 
-        val backendBaseUrl = (project.findProperty("BACKEND_BASE_URL") as String?)
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?: System.getenv("BACKEND_BASE_URL")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: "https://damthoai-backend-i0hm.onrender.com"
-        buildConfigField("String", "BACKEND_BASE_URL", "\"$backendBaseUrl\"")
-
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // Máy chủ Signaling trên đám mây (Render): app dùng mặc định, không cần máy tính chạy server.
+        // Đổi trong gradle.properties (damthoai.cloudSignalingUrl) nếu Render cấp địa chỉ khác; để trống để tắt.
+        val cloudSignalingUrl = (project.findProperty("damthoai.cloudSignalingUrl") as String?)
+            ?: "wss://ung-dung-dam-thoai.onrender.com"
+        buildConfigField("String", "CLOUD_SIGNALING_URL", "\"$cloudSignalingUrl\"")
         vectorDrawables {
             useSupportLibrary = true
         }
     }
 
+    // Khoá ký bản release: đặt trong ~/.gradle/gradle.properties (KHÔNG commit mật khẩu vào repo).
+    // Thiếu thì bản release build ra chưa ký (app-release-unsigned.apk).
+    val releaseKeystore = (project.findProperty("DAMTHOAI_KEYSTORE_FILE") as String?)?.let { file(it) }
+    signingConfigs {
+        if (releaseKeystore != null && releaseKeystore.exists()) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = project.findProperty("DAMTHOAI_KEYSTORE_PASSWORD") as String?
+                keyAlias = project.findProperty("DAMTHOAI_KEY_ALIAS") as String?
+                keyPassword = project.findProperty("DAMTHOAI_KEY_PASSWORD") as String?
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -40,15 +55,9 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     buildFeatures {
         compose = true
         buildConfig = true
-    }
-    composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.14"
     }
     packaging {
         resources {
@@ -60,16 +69,22 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
 dependencies {
+    implementation(project(":shared"))
     implementation("com.google.android.material:material:1.11.0")
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.7.0")
-    implementation("androidx.lifecycle:lifecycle-process:2.7.0")
     implementation("androidx.activity:activity-compose:1.8.2")
 
     // Compose BOM & UI
-    implementation(platform("androidx.compose:compose-bom:2024.02.02"))
+    implementation(platform("androidx.compose:compose-bom:2024.04.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
@@ -92,7 +107,7 @@ dependencies {
     // WebRTC (Thành viên 2)
     implementation("io.getstream:stream-webrtc-android:1.3.10")
 
-    // [MỚI THÊM] Hỗ trợ MediaSession bắt sự kiện phím tai nghe Bluetooth
+    // Hỗ trợ MediaSession bắt sự kiện phím tai nghe Bluetooth
     implementation("androidx.media:media:1.7.0")
 
     // CameraX (Thành viên 3 - QR Scanner)
@@ -101,7 +116,7 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.3.4")
     implementation("androidx.camera:camera-view:1.3.4")
 
-    // ML Kit Barcode Scanning & ZXing (Thành viên 3 - QR Scanner & Generator)
+    // ML Kit Barcode Scanning & ZXing
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
     implementation("com.google.zxing:core:3.5.3")
 
@@ -109,5 +124,4 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.0")
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }

@@ -2,200 +2,252 @@ package com.example.damthoai.webrtc
 
 import android.content.Context
 import android.util.Log
-import com.example.damthoai.webrtc.audio.AudioProcessingManager
-import com.example.damthoai.webrtc.audio.OpusAudioConfigurer
-import com.example.damthoai.webrtc.audio.OpusAudioProfile
+import com.example.damthoai.platform.IceServerSpec
+import com.example.damthoai.platform.RtcEngine
+import com.example.damthoai.platform.RtcIceState
+import com.example.damthoai.platform.RtcPeerListener
+import com.example.damthoai.platform.SdpType
 import org.webrtc.*
 import org.webrtc.audio.JavaAudioDeviceModule
 
-/**
- * Chỉ số chất lượng cuộc gọi đọc từ WebRTC getStats() (TV1 - Tuần 6: đo khả năng phục hồi khi rớt gói).
- */
-data class CallStats(
-    val rttMs: Int? = null,
-    val packetsReceived: Long = 0,
-    val packetsLost: Long = 0,
-    /** Tỉ lệ mất gói tính trên cửa sổ giữa 2 lần đo (0.0 - 1.0) */
-    val intervalLossRate: Double = 0.0,
-    val jitterMs: Double = 0.0,
-    /** Số mẫu âm thanh bị NetEQ "vá" (concealment) do mất gói -> đo độ phục hồi âm thanh */
-    val concealedSamples: Long = 0,
-    val totalSamplesReceived: Long = 0,
-    val localCandidateType: String? = null,
-    val remoteCandidateType: String? = null,
-    val localNetworkType: String? = null,
-    val timestampMs: Long = System.currentTimeMillis()
-) {
-    /** Tỉ lệ âm thanh phải che lấp (0.0 - 1.0) */
-    val concealmentRatio: Double
-        get() = if (totalSamplesReceived > 0) concealedSamples.toDouble() / totalSamplesReceived else 0.0
-
-    /** Đang đi qua TURN relay hay kết nối trực tiếp */
-    val isRelayed: Boolean get() = localCandidateType == "relay" || remoteCandidateType == "relay"
-}
-
-class WebRTCClient(
-    private val context: Context,
-    val audioProcessingManager: AudioProcessingManager = AudioProcessingManager()
-) {
+/** Android: âm thanh P2P bằng stream-webrtc-android, cài đặt [RtcEngine] dùng chung. */
+class WebRTCClient(private val context: Context) : RtcEngine {
 
     // Singleton cho PeerConnectionFactory để chống lỗi Dispose
     companion object {
         private const val TAG = "WebRTCClient"
-        private const val AUDIO_TRACK_ID = "ARDAMSa0"
-        private const val STREAM_ID = "ARDAMS"
+        private const val LOCAL_AUDIO_TRACK_ID = "ARDAMSa0"
+        private const val LOCAL_STREAM_ID = "ARDAMS"
+
+        @Volatile
         private var factory: PeerConnectionFactory? = null
 
-        /** STUN/TURN miễn phí mặc định khi chưa nhận được cấu hình từ Signaling Server */
-        val DEFAULT_ICE_SERVERS: List<PeerConnection.IceServer> = listOf(
-            PeerConnection.IceServer.builder(
-                listOf("stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302")
-            ).createIceServer(),
-            PeerConnection.IceServer.builder(
-                listOf(
-                    "turn:openrelay.metered.ca:80",
-                    "turn:openrelay.metered.ca:443",
-                    "turn:openrelay.metered.ca:443?transport=tcp"
-                )
-            ).setUsername("openrelayproject").setPassword("openrelayproject").createIceServer()
-        )
+        // Giữ module âm thanh để chọn micro khi đổi tuyến (phần Java vẫn dùng được sau release())
+        @Volatile
+        private var audioDeviceModule: JavaAudioDeviceModule? = null
+
+        /**
+         * Chỉ định micro cho luồng thu âm WebRTC (null = để hệ thống tự chọn).
+         * Cần thiết với tai nghe USB-C: micro USB nằm ở module âm thanh riêng, luồng thu đang mở
+         * trên micro máy KHÔNG tự chuyển theo setCommunicationDevice → đối phương nghe im lặng.
+         */
+        fun setPreferredInputDevice(device: android.media.AudioDeviceInfo?) {
+            try {
+                audioDeviceModule?.setPreferredInputDevice(device)
+                Log.d(TAG, "Micro ưu tiên: type=${device?.type} ${device?.productName}")
+            } catch (e: Throwable) {
+                Log.e(TAG, "Không chọn được micro: ${e.message}")
+            }
+        }
 
         @Synchronized
         fun getOrCreateFactory(context: Context): PeerConnectionFactory {
-            if (factory == null) {
-                val appContext = context.applicationContext
-                PeerConnectionFactory.initialize(
-                    PeerConnectionFactory.InitializationOptions.builder(appContext)
-                        .setEnableInternalTracer(true)
-                        .createInitializationOptions()
-                )
-                // TV2 (Tuần 4 & Tuần 6): Kích hoạt JavaAudioDeviceModule với phần cứng AEC & Noise Suppressor
-                val adm = runCatching {
-                    JavaAudioDeviceModule.builder(appContext)
-                        .setUseHardwareAcousticEchoCanceler(
-                            JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported()
-                        )
-                        .setUseHardwareNoiseSuppressor(
-                            JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported()
-                        )
-                        .createAudioDeviceModule()
-                }.getOrNull()
-
-                val builder = PeerConnectionFactory.builder()
-                if (adm != null) {
-                    builder.setAudioDeviceModule(adm)
-                }
-                factory = builder.createPeerConnectionFactory()
-            }
-            return factory!!
+            factory?.let { return it }
+            val appContext = context.applicationContext
+            PeerConnectionFactory.initialize(
+                PeerConnectionFactory.InitializationOptions.builder(appContext)
+                    .setEnableInternalTracer(false)
+                    .createInitializationOptions()
+            )
+            // Module âm thanh Java: thu micro + phát loa qua luồng VOICE_COMMUNICATION,
+            // bật khử tiếng vọng / khử ồn phần cứng để 2 máy đặt gần nhau không bị hú.
+            val audioDeviceModule = JavaAudioDeviceModule.builder(appContext)
+                .setUseHardwareAcousticEchoCanceler(true)
+                .setUseHardwareNoiseSuppressor(true)
+                .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+                    override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
+                        Log.e(TAG, "Lỗi khởi tạo thu âm: $errorMessage")
+                    }
+                    override fun onWebRtcAudioRecordStartError(
+                        errorCode: JavaAudioDeviceModule.AudioRecordStartErrorCode?,
+                        errorMessage: String?
+                    ) {
+                        Log.e(TAG, "Lỗi bắt đầu thu âm ($errorCode): $errorMessage")
+                    }
+                    override fun onWebRtcAudioRecordError(errorMessage: String?) {
+                        Log.e(TAG, "Lỗi thu âm: $errorMessage")
+                    }
+                })
+                .setAudioTrackErrorCallback(object : JavaAudioDeviceModule.AudioTrackErrorCallback {
+                    override fun onWebRtcAudioTrackInitError(errorMessage: String?) {
+                        Log.e(TAG, "Lỗi khởi tạo phát âm: $errorMessage")
+                    }
+                    override fun onWebRtcAudioTrackStartError(
+                        errorCode: JavaAudioDeviceModule.AudioTrackStartErrorCode?,
+                        errorMessage: String?
+                    ) {
+                        Log.e(TAG, "Lỗi bắt đầu phát âm ($errorCode): $errorMessage")
+                    }
+                    override fun onWebRtcAudioTrackError(errorMessage: String?) {
+                        Log.e(TAG, "Lỗi phát âm: $errorMessage")
+                    }
+                })
+                .createAudioDeviceModule()
+            val created = PeerConnectionFactory.builder()
+                .setAudioDeviceModule(audioDeviceModule)
+                .createPeerConnectionFactory()
+            // Factory đã giữ tham chiếu riêng tới module âm thanh
+            audioDeviceModule.release()
+            this.audioDeviceModule = audioDeviceModule
+            factory = created
+            return created
         }
     }
 
-    private var peerConnection: PeerConnection? = null
+    /**
+     * Một kết nối P2P tới một thành viên (mesh: mỗi thành viên khác trong kênh một [Peer]).
+     * ICE candidate của đối tác có thể đến trước khi setRemoteDescription hoàn tất;
+     * thêm vào lúc đó sẽ bị WebRTC từ chối, nên phải xếp hàng chờ trong [pendingCandidates].
+     */
+    private class Peer(val pc: PeerConnection, val localTrack: AudioTrack) {
+        // Bộ gửi micro tới người này: khi không được gửi thì dừng luồng gửi (encoding.active = false)
+        var sender: RtpSender? = null
+        val remoteTracks = mutableListOf<AudioTrack>()
+        val pendingCandidates = mutableListOf<IceCandidate>()
+        var remoteDescriptionSet = false
+        // Có gửi tiếng mình tới người này không (chỉ người cùng kênh đang phát mới được gửi)
+        var sending = false
+        // Âm lượng nghe người này (0..1), theo âm lượng của kênh chung
+        var volume = 1.0f
+    }
+
+    private val peers = mutableMapOf<String, Peer>()
     private val rtcFactory = getOrCreateFactory(context)
-    private var iceServers: List<PeerConnection.IceServer> = DEFAULT_ICE_SERVERS
-    private var audioTrack: AudioTrack? = null
+    private var iceServers: List<PeerConnection.IceServer> = listOf(
+        PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer()
+    )
+    // Nguồn thu micro DÙNG CHUNG; mỗi peer có track riêng từ nguồn này để bật/tắt gửi theo từng người
     private var audioSource: AudioSource? = null
-    private var audioSender: RtpSender? = null
-    private var opusProfile: OpusAudioProfile = OpusAudioProfile()
-    private var currentRemoteVolume: Double = 1.0
-    private var currentJitterMaxPackets: Int = 50
-    private var currentJitterFastAccelerate: Boolean = true
+    private var trackCounter = 0
     private var isOutputMuted: Boolean = false
-    private val remoteAudioTracks = mutableListOf<AudioTrack>()
+    private var isMicEnabled: Boolean = false
 
-    /** ICE candidate đến trước khi có Remote Description -> giữ lại, nạp sau */
-    private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
-    private var hasRemoteDescription = false
+    private fun allRemoteTracks(): List<AudioTrack> = peers.values.flatMap { it.remoteTracks }
 
-    // Bộ đếm cho tính tỉ lệ mất gói theo cửa sổ
-    private var lastPacketsReceived = 0L
-    private var lastPacketsLost = 0L
+    private fun applySending(peer: Peer) {
+        val send = isMicEnabled && peer.sending
+        try {
+            peer.localTrack.setEnabled(send)
+            // Không chỉ tắt track (vẫn gửi gói im lặng) mà dừng hẳn luồng gửi tới người này
+            // (encoding.active = false): người không cùng kênh đang chọn chắc chắn không nhận được tiếng.
+            // Không tháo track bằng setTrack(null): bộ gửi tạo từ addTrack sở hữu track, tháo ra là huỷ track.
+            val sender = peer.sender
+            if (sender != null) {
+                val params = sender.parameters
+                if (params.encodings.any { it.active != send }) {
+                    params.encodings.forEach { it.active = send }
+                    if (!sender.setParameters(params)) Log.w(TAG, "Không đổi được trạng thái gửi tới peer")
+                }
+            }
+        } catch (e: IllegalStateException) {
+            Log.w(TAG, "Audio track đã bị giải phóng: ${e.message}")
+        }
+    }
 
-    val hasPeerConnection: Boolean get() = peerConnection != null
-
-    val signalingState: PeerConnection.SignalingState?
-        get() = try { peerConnection?.signalingState() } catch (e: Throwable) { null }
+    /** Tiếng nhận từ một người: tắt hẳn khi âm lượng 0 (không cùng kênh đang chọn) hoặc khoá loa. */
+    private fun applyRemote(track: AudioTrack, volume: Float) {
+        try {
+            track.setEnabled(!isOutputMuted && volume > 0f)
+            track.setVolume(volume.toDouble())
+        } catch (ignored: Throwable) {}
+    }
 
     /**
-     * Cập nhật danh sách ICE Servers nhận từ Signaling Server.
-     * Nếu đang có cuộc gọi thì áp dụng ngay (lần ICE restart kế tiếp sẽ dùng TURN mới).
-     * Truyền danh sách rỗng ở chế độ LAN Fallback (chỉ dùng host candidate nội bộ).
+     * Cập nhật danh sách ICE Servers nhận từ Signaling Server
      */
     @Synchronized
-    fun updateIceServers(newServers: List<PeerConnection.IceServer>) {
-        iceServers = newServers
-        peerConnection?.let { pc ->
-            try {
-                pc.setConfiguration(buildRtcConfig())
-            } catch (e: Throwable) {
-                Log.w(TAG, "Không áp dụng được ICE servers mới: ${e.message}")
+    override fun updateIceServers(servers: List<IceServerSpec>) {
+        val newServers = servers.map { spec ->
+            PeerConnection.IceServer.builder(spec.urls).apply {
+                spec.username?.let { setUsername(it) }
+                spec.credential?.let { setPassword(it) }
+            }.createIceServer()
+        }
+        if (newServers.isNotEmpty()) {
+            iceServers = newServers
+        }
+    }
+
+    /** true nếu đang có PeerConnection tới [peerId]. */
+    @Synchronized
+    override fun hasPeerConnection(peerId: String): Boolean = peers.containsKey(peerId)
+
+    /**
+     * Khởi tạo PeerConnection tới [peerId] và gắn track micro dùng chung.
+     * Chỉ đóng PeerConnection cũ của ĐÚNG peer này; kết nối tới các thành viên khác giữ nguyên.
+     */
+    @Synchronized
+    override fun createPeerConnection(peerId: String, listener: RtcPeerListener) {
+        createPeerConnection(peerId, object : CustomPeerConnectionObserver(this, peerId) {
+            override fun onIceCandidate(p0: IceCandidate?) {
+                p0?.let { listener.onIceCandidate(it.sdpMid, it.sdpMLineIndex, it.sdp) }
             }
-        }
+
+            override fun onIceConnectionChange(p0: PeerConnection.IceConnectionState?) {
+                val state = when (p0) {
+                    PeerConnection.IceConnectionState.NEW -> RtcIceState.NEW
+                    PeerConnection.IceConnectionState.CHECKING -> RtcIceState.CHECKING
+                    PeerConnection.IceConnectionState.CONNECTED -> RtcIceState.CONNECTED
+                    PeerConnection.IceConnectionState.COMPLETED -> RtcIceState.COMPLETED
+                    PeerConnection.IceConnectionState.DISCONNECTED -> RtcIceState.DISCONNECTED
+                    PeerConnection.IceConnectionState.FAILED -> RtcIceState.FAILED
+                    PeerConnection.IceConnectionState.CLOSED, null -> RtcIceState.CLOSED
+                }
+                listener.onIceConnectionChange(state)
+            }
+        })
     }
 
-    /**
-     * Cấu hình WebRTC (Tuần 1 + Tuần 3):
-     *  - Unified Plan (chuẩn SDP hiện hành)
-     *  - GATHER_CONTINUALLY: liên tục thu thập ICE candidate khi giao diện mạng thay đổi
-     *    (bật Wi-Fi/4G) -> nền tảng cho Seamless Handover Tuần 4.
-     *  - Pool candidate dựng sẵn để rút ngắn thời gian kết nối khi bấm PTT.
-     */
-    private fun buildRtcConfig(): PeerConnection.RTCConfiguration =
-        PeerConnection.RTCConfiguration(iceServers).apply {
+    @Synchronized
+    fun createPeerConnection(peerId: String, observer: PeerConnection.Observer) {
+        closePeerInternal(peerId)
+
+        val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            // Tiếp tục dò đường truyền khi đổi Wi-Fi <-> 4G (Seamless Handover)
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
-            iceCandidatePoolSize = 2
-            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
-            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
-            tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
-            candidateNetworkPolicy = PeerConnection.CandidateNetworkPolicy.ALL
-            keyType = PeerConnection.KeyType.ECDSA
-            // Phát hiện nhanh đường truyền chết để chuyển sang đường dự phòng
-            iceConnectionReceivingTimeout = 3000
-            iceBackupCandidatePairPingInterval = 2000
-            // TV2 (Tuần 6): Tối ưu NetEQ Audio Jitter Buffer chống méo tiếng & ưu tiên gói thoại DSCP
-            audioJitterBufferMaxPackets = currentJitterMaxPackets
-            audioJitterBufferFastAccelerate = currentJitterFastAccelerate
-            enableDscp = true
         }
-
-    /**
-     * Khởi tạo PeerConnection và chuẩn bị kênh Audio cho PTT
-     */
-    fun createPeerConnection(observer: PeerConnection.Observer) {
-        if (peerConnection != null) {
-            Log.w(TAG, "PeerConnection cũ vẫn còn, đóng trước khi tạo mới")
-            close()
+        val pc = rtcFactory.createPeerConnection(rtcConfig, observer)
+        if (pc == null) {
+            Log.e(TAG, "Không tạo được PeerConnection tới $peerId")
+            return
         }
-        val pc = rtcFactory.createPeerConnection(buildRtcConfig(), observer)
-        synchronized(this) { setupNewPeerConnection(pc) }
+        // Track micro riêng cho peer này (cùng nguồn thu), mặc định chưa gửi
+        val track = rtcFactory.createAudioTrack("${LOCAL_AUDIO_TRACK_ID}_${trackCounter++}", ensureAudioSource())
+        val peer = Peer(pc, track)
+        peers[peerId] = peer
+        // Thêm track trước để SDP có luồng gửi âm thanh, rồi mới áp trạng thái gửi (bật/dừng luồng gửi)
+        peer.sender = pc.addTrack(track, listOf(LOCAL_STREAM_ID))
+        applySending(peer)
     }
 
-    private fun setupNewPeerConnection(pc: PeerConnection?) {
-        peerConnection = pc
-        hasRemoteDescription = false
-        pendingRemoteCandidates.clear()
-        lastPacketsReceived = 0
-        lastPacketsLost = 0
-
-        // TV2 (Tuần 2, 4, 6): Tạo Audio Source với cấu hình AGC / AGC2 / Noise Suppression / AEC
-        val audioConstraints = audioProcessingManager.buildWebRtcAudioConstraints()
-        audioSource = rtcFactory.createAudioSource(audioConstraints)
-        audioTrack = rtcFactory.createAudioTrack(AUDIO_TRACK_ID, audioSource).also { track ->
-            track.setEnabled(false) // Mặc định tắt mic khi chưa giữ phím PTT
-            // Gắn track vào PeerConnection -> SDP có m=audio sendrecv, âm thanh thật sự được truyền đi
-            audioSender = peerConnection?.addTrack(track, listOf(STREAM_ID))
-            OpusAudioConfigurer.configureAudioSender(audioSender, opusProfile.maxAverageBitrateBps)
+    /** Tạo (một lần) nguồn thu micro dùng chung cho mọi PeerConnection. */
+    private fun ensureAudioSource(): AudioSource {
+        audioSource?.let { return it }
+        val audioConstraints = MediaConstraints().apply {
+            optional.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+            optional.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+            optional.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
         }
+        return rtcFactory.createAudioSource(audioConstraints).also { audioSource = it }
+    }
+
+    /** Bật/tắt gửi tiếng mình tới [peerId] (chỉ có tác dụng khi đang giữ PTT). */
+    @Synchronized
+    override fun setPeerSending(peerId: String, enabled: Boolean) {
+        val peer = peers[peerId] ?: return
+        peer.sending = enabled
+        applySending(peer)
     }
 
     /**
      * Bật/tắt microphone khi người dùng bấm hoặc nhả phím PTT
      * Tự động ghi log thực địa cho TV4 (FieldTestLogger)
      */
-    fun setMicrophoneEnabled(enabled: Boolean) {
-        audioTrack?.setEnabled(enabled)
+    @Synchronized
+    override fun setMicrophoneEnabled(enabled: Boolean) {
+        isMicEnabled = enabled
+        peers.values.forEach { applySending(it) }
         try {
             com.example.damthoai.hardware.diagnostics.FieldTestLogger.recordMicrophoneState(
                 open = enabled,
@@ -209,112 +261,75 @@ class WebRTCClient(
      * Bật/tắt trạng thái phát của tất cả AudioTrack nhận từ phía đối tác.
      */
     @Synchronized
-    fun setOutputMuted(muted: Boolean) {
+    override fun setOutputMuted(muted: Boolean) {
         isOutputMuted = muted
-        remoteAudioTracks.forEach { track ->
-            try {
-                track.setEnabled(!muted)
-            } catch (ignored: Throwable) {}
-        }
+        peers.values.forEach { peer -> peer.remoteTracks.forEach { applyRemote(it, peer.volume) } }
     }
 
-    /** Unified Plan: track âm thanh từ xa được báo qua onAddTrack/onTrack */
+    /**
+     * Đặt âm lượng nghe tiếng của [peerId] (0 = im lặng, 1 = mức gốc). Áp ngay cho track hiện có
+     * và cho cả track nhận được sau này.
+     */
     @Synchronized
-    fun handleRemoteTrack(track: MediaStreamTrack?) {
+    override fun setPeerVolume(peerId: String, volume: Float) {
+        val peer = peers[peerId] ?: return
+        peer.volume = volume.coerceIn(0f, 1f)
+        peer.remoteTracks.forEach { applyRemote(it, peer.volume) }
+    }
+
+    /** Ghi nhận track âm thanh từ đối tác [peerId] (Unified Plan: onAddTrack). */
+    @Synchronized
+    fun handleRemoteTrack(peerId: String, track: MediaStreamTrack?) {
         val audio = track as? AudioTrack ?: return
-        if (!remoteAudioTracks.contains(audio)) {
-            remoteAudioTracks.add(audio)
-            try {
-                audio.setEnabled(!isOutputMuted)
-                audio.setVolume(currentRemoteVolume)
-            } catch (ignored: Throwable) {}
+        val peer = peers[peerId] ?: return
+        if (!peer.remoteTracks.contains(audio)) {
+            peer.remoteTracks.add(audio)
         }
-    }
-
-    /**
-     * TV2 (Tuần 4 - Audio Ducking): Điều chỉnh âm lượng thực tế của các remote AudioTrack
-     * theo mức âm lượng sau khi hạ âm (0.0 = im lặng, 1.0 = 100% âm lượng chuẩn).
-     */
-    @Synchronized
-    fun setRemoteVolume(linearVolume: Double) {
-        val clamped = linearVolume.coerceIn(0.0, 1.0)
-        currentRemoteVolume = clamped
-        remoteAudioTracks.forEach { track ->
-            try {
-                track.setVolume(clamped)
-            } catch (ignored: Throwable) {}
-        }
-    }
-
-    /**
-     * TV2 (Tuần 6 - Tối ưu Jitter Buffer chống méo tiếng):
-     * Điều chỉnh động `audioJitterBufferMaxPackets` và `audioJitterBufferFastAccelerate`
-     * trên `PeerConnection.RTCConfiguration` theo chất lượng mạng thực tế.
-     */
-    @Synchronized
-    fun applyJitterBufferConfig(maxPackets: Int, fastAccelerate: Boolean) {
-        val clampedPackets = maxPackets.coerceIn(20, 250)
-        if (currentJitterMaxPackets == clampedPackets && currentJitterFastAccelerate == fastAccelerate) {
-            return
-        }
-        currentJitterMaxPackets = clampedPackets
-        currentJitterFastAccelerate = fastAccelerate
-        val pc = peerConnection ?: return
-        try {
-            pc.setConfiguration(buildRtcConfig())
-            Log.d(TAG, "Đã cập nhật Jitter Buffer: maxPackets=$clampedPackets, fastAccelerate=$fastAccelerate")
-        } catch (e: Throwable) {
-            Log.w(TAG, "Không thể áp dụng Jitter Buffer config: ${e.message}")
-        }
-    }
-
-    /**
-     * TV2 (Tuần 2 & Tuần 6): Cập nhật động bitrate Opus trên audio RtpSender.
-     */
-    @Synchronized
-    fun applyOpusBitrate(bitrateBps: Int, enableInbandFec: Boolean = true) {
-        opusProfile = opusProfile.copy(
-            maxAverageBitrateBps = bitrateBps.coerceIn(8_000, 128_000),
-            useInbandFec = enableInbandFec
-        )
-        OpusAudioConfigurer.configureAudioSender(audioSender, opusProfile.maxAverageBitrateBps)
+        applyRemote(audio, peer.volume)
     }
 
     @Synchronized
-    fun handleRemoteStreamAdded(stream: MediaStream?) {
-        stream?.audioTracks?.forEach { handleRemoteTrack(it) }
+    fun handleRemoteStreamAdded(peerId: String, stream: MediaStream?) {
+        stream?.audioTracks?.forEach { handleRemoteTrack(peerId, it) }
     }
 
     @Synchronized
-    fun handleRemoteStreamRemoved(stream: MediaStream?) {
+    fun handleRemoteStreamRemoved(peerId: String, stream: MediaStream?) {
+        val peer = peers[peerId] ?: return
         stream?.audioTracks?.forEach { track ->
             if (track != null) {
-                remoteAudioTracks.remove(track)
+                peer.remoteTracks.remove(track)
             }
         }
     }
 
+    @Synchronized
+    private fun pcOf(peerId: String): PeerConnection? = peers[peerId]?.pc
+
     /**
-     * Tạo Offer SDP để gửi đi. onSuccess chỉ được gọi khi Local Description đã được áp dụng.
+     * Tạo Offer SDP gửi tới [peerId]
      */
-    fun createOffer(onSuccess: (SessionDescription) -> Unit, onError: (String) -> Unit) {
-        createOfferInternal(MediaConstraints(), onSuccess, onError)
+    override fun createOffer(peerId: String, onSuccess: (sdp: String) -> Unit, onError: (String) -> Unit) {
+        createOfferInternal(peerId, MediaConstraints(), { onSuccess(it.description) }, onError)
     }
 
     private fun createOfferInternal(
+        peerId: String,
         constraints: MediaConstraints,
         onSuccess: (SessionDescription) -> Unit,
         onError: (String) -> Unit
     ) {
-        val pc = peerConnection ?: return onError("Chưa có PeerConnection")
+        val pc = pcOf(peerId) ?: return onError("Chưa có PeerConnection tới $peerId")
+        constraints.mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
         pc.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 if (desc == null) return onError("Offer rỗng")
-                val tunedSdp = SessionDescription(
-                    desc.type,
-                    OpusAudioConfigurer.preferOpusInSdp(desc.description, opusProfile)
-                )
-                setLocal(pc, tunedSdp, onSuccess, onError)
+                // Chỉ gửi Offer sau khi đặt local description thành công
+                pc.setLocalDescription(object : SimpleSdpObserver() {
+                    override fun onSetSuccess() = onSuccess(desc)
+                    override fun onSetFailure(error: String?) =
+                        onError(error ?: "Lỗi đặt local description (offer)")
+                }, desc)
             }
             override fun onCreateFailure(error: String?) {
                 onError(error ?: "Lỗi tạo Offer không xác định")
@@ -323,194 +338,126 @@ class WebRTCClient(
     }
 
     /**
-     * Tạo Answer SDP phản hồi Offer
+     * Tạo Answer SDP phản hồi Offer của [peerId]
      */
-    fun createAnswer(onSuccess: (SessionDescription) -> Unit, onError: (String) -> Unit) {
-        val pc = peerConnection ?: return onError("Chưa có PeerConnection")
+    override fun createAnswer(peerId: String, onSuccess: (sdp: String) -> Unit, onError: (String) -> Unit) {
+        val pc = pcOf(peerId) ?: return onError("Chưa có PeerConnection tới $peerId")
+        val constraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+        }
         pc.createAnswer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(desc: SessionDescription?) {
                 if (desc == null) return onError("Answer rỗng")
-                val tunedSdp = SessionDescription(
-                    desc.type,
-                    OpusAudioConfigurer.preferOpusInSdp(desc.description, opusProfile)
-                )
-                setLocal(pc, tunedSdp, onSuccess, onError)
+                pc.setLocalDescription(object : SimpleSdpObserver() {
+                    override fun onSetSuccess() = onSuccess(desc.description)
+                    override fun onSetFailure(error: String?) =
+                        onError(error ?: "Lỗi đặt local description (answer)")
+                }, desc)
             }
             override fun onCreateFailure(error: String?) {
                 onError(error ?: "Lỗi tạo Answer không xác định")
             }
-        }, MediaConstraints())
-    }
-
-    private fun setLocal(
-        pc: PeerConnection,
-        desc: SessionDescription,
-        onSuccess: (SessionDescription) -> Unit,
-        onError: (String) -> Unit
-    ) {
-        pc.setLocalDescription(object : SimpleSdpObserver() {
-            override fun onSetSuccess() = onSuccess(desc)
-            override fun onSetFailure(error: String?) = onError(error ?: "Lỗi setLocalDescription")
-        }, desc)
+        }, constraints)
     }
 
     /**
-     * Thiết lập Remote Description từ đối tác gửi tới
+     * Thiết lập Remote Description từ [peerId].
+     * Sau khi thành công, thêm các ICE candidate đã xếp hàng.
      */
-    fun setRemoteDescription(
-        sdp: SessionDescription,
+    override fun setRemoteDescription(
+        peerId: String,
+        type: SdpType,
+        sdp: String,
         onSuccess: () -> Unit,
-        onError: (String) -> Unit = { Log.e(TAG, "Lỗi setRemoteDescription: $it") }
+        onError: (String) -> Unit
     ) {
-        val pc = peerConnection ?: return onError("Chưa có PeerConnection")
+        val sdpType = if (type == SdpType.OFFER) SessionDescription.Type.OFFER else SessionDescription.Type.ANSWER
+        val peer = synchronized(this) { peers[peerId] } ?: return onError("Chưa có PeerConnection tới $peerId")
+        val pc = peer.pc
         pc.setRemoteDescription(object : SimpleSdpObserver() {
             override fun onSetSuccess() {
-                drainPendingCandidates()
+                val queued = synchronized(this@WebRTCClient) {
+                    if (peers[peerId] !== peer) return
+                    peer.remoteDescriptionSet = true
+                    peer.pendingCandidates.toList().also { peer.pendingCandidates.clear() }
+                }
+                queued.forEach { pc.addIceCandidate(it) }
                 onSuccess()
             }
             override fun onSetFailure(error: String?) {
-                onError(error ?: "Lỗi setRemoteDescription")
+                onError(error ?: "Lỗi đặt remote description")
             }
-        }, sdp)
+        }, SessionDescription(sdpType, sdp))
     }
 
     /**
-     * Huỷ Offer cục bộ đang chờ (xử lý "va chạm Offer" khi 2 máy cùng ICE restart một lúc)
-     */
-    fun rollbackLocalOffer(onDone: () -> Unit) {
-        val pc = peerConnection ?: return
-        pc.setLocalDescription(object : SimpleSdpObserver() {
-            override fun onSetSuccess() = onDone()
-            override fun onSetFailure(error: String?) {
-                Log.w(TAG, "Rollback thất bại: $error")
-                onDone()
-            }
-        }, SessionDescription(SessionDescription.Type.ROLLBACK, ""))
-    }
-
-    @Synchronized
-    private fun drainPendingCandidates() {
-        hasRemoteDescription = true
-        val pc = peerConnection ?: return
-        if (pendingRemoteCandidates.isNotEmpty()) {
-            Log.d(TAG, "Nạp ${pendingRemoteCandidates.size} ICE candidate đang chờ")
-            pendingRemoteCandidates.forEach { pc.addIceCandidate(it) }
-            pendingRemoteCandidates.clear()
-        }
-    }
-
-    /**
-     * Thêm ICE Candidate nhận được từ mạng (giữ lại nếu Remote Description chưa sẵn sàng)
+     * Thêm ICE Candidate của [peerId] (xếp hàng nếu chưa có remote description)
      */
     @Synchronized
-    fun addIceCandidate(candidate: IceCandidate) {
-        val pc = peerConnection ?: return
-        if (!hasRemoteDescription) {
-            pendingRemoteCandidates.add(candidate)
+    override fun addIceCandidate(peerId: String, sdpMid: String?, sdpMLineIndex: Int, candidate: String) {
+        val peer = peers[peerId] ?: return
+        val ice = IceCandidate(sdpMid, sdpMLineIndex, candidate)
+        if (!peer.remoteDescriptionSet) {
+            peer.pendingCandidates.add(ice)
             return
         }
-        pc.addIceCandidate(candidate)
+        peer.pc.addIceCandidate(ice)
     }
 
     /**
-     * Tuần 3: Đối tác báo các candidate cũ đã chết (vd: mất Wi-Fi) -> bỏ để ICE không thử nữa
+     * Khởi động lại ICE (ICE Restart) với [peerId] khi chuyển từ Wi-Fi sang 4G (Seamless Handover).
+     * Bắt buộc WebRTC dò tìm lại đường truyền mạng mà không cần ngắt cuộc gọi.
      */
-    @Synchronized
-    fun removeIceCandidates(candidates: List<IceCandidate>) {
-        if (candidates.isEmpty()) return
-        pendingRemoteCandidates.removeAll { c -> candidates.any { it.sdp == c.sdp } }
-        peerConnection?.removeIceCandidates(candidates.toTypedArray())
-    }
-
-    /**
-     * Khởi động lại ICE (ICE Restart) khi chuyển từ Wi-Fi sang 4G (Seamless Handover).
-     * Bắt buộc WebRTC dò tìm lại đường truyền mạng mà không cần ngắt cuộc gọi:
-     * DTLS/SRTP và audio track được giữ nguyên, chỉ đổi cặp candidate.
-     */
-    fun restartIce(onSuccess: (SessionDescription) -> Unit, onError: (String) -> Unit) {
-        val pc = peerConnection ?: return onError("Chưa có PeerConnection")
-        try {
-            pc.restartIce()
-        } catch (ignored: Throwable) {}
+    override fun restartIce(peerId: String, onSuccess: (sdp: String) -> Unit, onError: (String) -> Unit) {
         val constraints = MediaConstraints().apply {
-            // Cờ bắt buộc khởi động lại dò tìm ICE (tương thích bản WebRTC cũ)
+            // Cờ bắt buộc khởi động lại dò tìm ICE
             mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
         }
-        createOfferInternal(constraints, onSuccess, onError)
+        createOfferInternal(peerId, constraints, { onSuccess(it.description) }, onError)
+    }
+
+    /** Đóng kết nối với một thành viên; khi không còn ai thì giải phóng luôn micro. */
+    @Synchronized
+    override fun closePeer(peerId: String) {
+        closePeerInternal(peerId)
+        if (peers.isEmpty()) releaseLocalTrack()
     }
 
     /**
-     * Đọc thống kê chất lượng đường truyền (RTT, mất gói, jitter, concealment, loại candidate).
+     * Đóng và giải phóng toàn bộ tài nguyên WebRTC
      */
-    fun collectStats(onResult: (CallStats) -> Unit) {
-        val pc = peerConnection ?: return
-        pc.getStats { report -> onResult(parseStats(report)) }
+    @Synchronized
+    override fun close() {
+        peers.keys.toList().forEach { closePeerInternal(it) }
+        releaseLocalTrack()
     }
 
-    private fun parseStats(report: RTCStatsReport): CallStats {
-        val all = report.statsMap.values
-        fun Any?.asLong(): Long = (this as? Number)?.toLong() ?: 0L
-        fun Any?.asDouble(): Double = (this as? Number)?.toDouble() ?: 0.0
-
-        val selectedPair = all.firstOrNull { s ->
-            s.type == "candidate-pair" && s.members["state"] == "succeeded" && s.members["nominated"] == true
-        } ?: all.firstOrNull { it.type == "candidate-pair" && it.members["state"] == "succeeded" }
-
-        val local = selectedPair?.members?.get("localCandidateId")?.let { report.statsMap[it as String] }
-        val remote = selectedPair?.members?.get("remoteCandidateId")?.let { report.statsMap[it as String] }
-        val inbound = all.firstOrNull { it.type == "inbound-rtp" && it.members["kind"] == "audio" }
-
-        val received = inbound?.members?.get("packetsReceived").asLong()
-        val lost = inbound?.members?.get("packetsLost").asLong()
-        val dReceived = (received - lastPacketsReceived).coerceAtLeast(0)
-        val dLost = (lost - lastPacketsLost).coerceAtLeast(0)
-        lastPacketsReceived = received
-        lastPacketsLost = lost
-        val intervalLoss = if (dReceived + dLost > 0) dLost.toDouble() / (dReceived + dLost) else 0.0
-
-        val rttSec = selectedPair?.members?.get("currentRoundTripTime") as? Number
-        return CallStats(
-            rttMs = rttSec?.let { (it.toDouble() * 1000).toInt() },
-            packetsReceived = received,
-            packetsLost = lost,
-            intervalLossRate = intervalLoss,
-            jitterMs = inbound?.members?.get("jitter").asDouble() * 1000,
-            concealedSamples = inbound?.members?.get("concealedSamples").asLong(),
-            totalSamplesReceived = inbound?.members?.get("totalSamplesReceived").asLong(),
-            localCandidateType = local?.members?.get("candidateType") as? String,
-            remoteCandidateType = remote?.members?.get("candidateType") as? String,
-            localNetworkType = local?.members?.get("networkType") as? String
-        )
-    }
-
-    /**
-     * Đóng và giải phóng tài nguyên WebRTC
-     */
-    fun close() {
-        // Lấy tham chiếu trong lock nhưng giải phóng NGOÀI lock: pc.close() chờ signaling thread,
-        // mà callback trên signaling thread (onAddTrack, getStats...) cũng cần lock này -> tránh deadlock.
-        val pc: PeerConnection?
-        val track: AudioTrack?
-        val source: AudioSource?
-        synchronized(this) {
-            remoteAudioTracks.clear()
-            pendingRemoteCandidates.clear()
-            hasRemoteDescription = false
-            pc = peerConnection
-            track = audioTrack
-            source = audioSource
-            peerConnection = null
-            audioTrack = null
-            audioSource = null
-            audioSender = null
+    private fun closePeerInternal(peerId: String) {
+        val peer = peers.remove(peerId) ?: return
+        // pc.dispose() tự giải phóng sender (chỉ nhả tham chiếu của nó tới track micro dùng chung)
+        try {
+            peer.pc.dispose()
+        } catch (e: Throwable) {
+            Log.w(TAG, "Lỗi giải phóng PeerConnection tới $peerId: ${e.message}")
         }
-        try { pc?.close() } catch (ignored: Throwable) {}
-        try { pc?.dispose() } catch (ignored: Throwable) {}
-        try { track?.dispose() } catch (ignored: Throwable) {}
-        try { source?.dispose() } catch (ignored: Throwable) {}
     }
 
-    fun startCall() {}
+    /**
+     * Giải phóng micro dùng chung (gọi sau khi mọi PeerConnection đã đóng).
+     * Giống mẫu AppRTC: không dispose audioTrack riêng (sender của PeerConnection đã nhả nó),
+     * chỉ giải phóng AudioSource.
+     */
+    private fun releaseLocalTrack() {
+        audioSource?.let { source ->
+            try {
+                source.dispose()
+            } catch (e: Throwable) {
+                Log.w(TAG, "Lỗi giải phóng AudioSource: ${e.message}")
+            }
+        }
+        audioSource = null
+    }
+
     fun endCall() { close() }
 }
 
@@ -522,9 +469,10 @@ open class SimpleSdpObserver : SdpObserver {
     override fun onSetFailure(p0: String?) {}
 }
 
-// Lớp phụ trợ cho PeerConnection.Observer
+// Lớp phụ trợ cho PeerConnection.Observer (gắn với một thành viên [peerId])
 open class CustomPeerConnectionObserver(
-    private val webRTCClient: WebRTCClient? = null
+    private val webRTCClient: WebRTCClient? = null,
+    private val peerId: String = ""
 ) : PeerConnection.Observer {
     override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
     override fun onIceConnectionChange(p0: PeerConnection.IceConnectionState?) {}
@@ -533,14 +481,13 @@ open class CustomPeerConnectionObserver(
     override fun onIceCandidate(p0: org.webrtc.IceCandidate?) {}
     override fun onIceCandidatesRemoved(p0: Array<out org.webrtc.IceCandidate>?) {}
     override fun onAddStream(p0: org.webrtc.MediaStream?) {
-        webRTCClient?.handleRemoteStreamAdded(p0)
+        webRTCClient?.handleRemoteStreamAdded(peerId, p0)
     }
     override fun onRemoveStream(p0: org.webrtc.MediaStream?) {
-        webRTCClient?.handleRemoteStreamRemoved(p0)
+        webRTCClient?.handleRemoteStreamRemoved(peerId, p0)
     }
-    // Unified Plan không gọi onAddStream -> nhận track âm thanh từ xa ở đây
-    override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
-        webRTCClient?.handleRemoteTrack(receiver?.track())
+    override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) {
+        webRTCClient?.handleRemoteTrack(peerId, receiver?.track())
     }
     override fun onDataChannel(p0: org.webrtc.DataChannel?) {}
     override fun onRenegotiationNeeded() {}

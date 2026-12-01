@@ -1,152 +1,185 @@
 # Đàm Thoại
 
-Ứng dụng bộ đàm trên điện thoại Android cho đội sự kiện: bấm giữ để nói (PTT), chia kênh theo phòng ban, âm thanh đi bằng WebRTC. Đây là bài làm của nhóm 5 thành viên (TV1–TV5) theo kế hoạch 6 tuần. Chi tiết từng tuần nằm trong các file `TVx Báo cáo Tuần y.md`.
+Ứng dụng bộ đàm trên điện thoại cho đội sự kiện: mọi người vào cùng một sự kiện, chia kênh, bấm giữ để nói (PTT) như bộ đàm, không cần thuê bộ đàm.
+
+- **Android**: Kotlin + Compose Multiplatform, âm thanh đi bằng WebRTC (thẳng giữa các máy, hoặc qua máy chủ TURN khi cần).
+- **Máy chủ Signaling**: `signaling_server.py` (Python, WebSocket, cổng 8765). Máy chủ chỉ giúp các máy tìm nhau và giành lượt nói, **âm thanh không đi qua máy chủ**.
+- **iOS** (đang làm): xem [`iosApp/README.md`](iosApp/README.md).
+
+> Bản đang phát triển nằm ở nhánh **`main`** của repo này.
 
 ## Cấu trúc thư mục
 
-| Thư mục / file | Nội dung | Phụ trách |
-|---|---|---|
-| `app/` | Ứng dụng Android (Kotlin, Jetpack Compose, WebRTC) | Cả nhóm |
-| `signaling_server.py` | Máy chủ Signaling (Python, WebSocket cổng 8765) mà app kết nối | TV1, TV2 |
-| `webrtc_config.py` | Danh sách STUN/TURN máy chủ gửi cho app | TV1 |
-| `mdns_broadcaster.py` | Quảng bá máy chủ trong mạng LAN qua mDNS (`_bodam._tcp`) | TV1 |
-| `tools/` | Đo tải máy chủ (`load_test_signaling.py`), giả lập mất gói (`simulate_packet_loss.sh`) | TV1 |
-| `api.js` | API cấp token LiveKit (Node, cổng 3000) | TV2 |
-| `server.js` | Bản thử máy chủ signaling bằng Node (cổng 8080) | TV2 |
-| `backend-tv5/` | Backend Go: API sự kiện/PIN/kênh, sinh QR phân vai, giành lượt nói (Floor Control), Live Cue | TV5 |
-
-## Tài khoản và khoá bí mật
-
-Repo này công khai, nên **không ghi tài khoản hay khoá vào code**. Chép `.env.example` thành `.env` rồi điền giá trị thật. File `.env` đã nằm trong `.gitignore`, không bị commit.
-
-| Biến | Dùng cho |
+| Thư mục / file | Nội dung |
 |---|---|
-| `SIGNALING_URL`, `SIGNALING_TOKEN` | Địa chỉ WebSocket (`wss://...`) và mã truy cập máy chủ Signaling; `backend-tv5` trả kèm khi app gọi `join-pin` / `join-by-qr` |
-| `TURN_USERNAME`, `TURN_CREDENTIAL` | Tài khoản TURN Metered của nhóm (`webrtc_config.py`) |
-| `METERED_APP_NAME`, `METERED_API_KEY` | (Tuỳ chọn) lấy TURN tạm thời qua API Metered |
-| `TURN_URLS` | (Tuỳ chọn) TURN tự dựng, ví dụ coturn |
-| `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` | `api.js` |
-
-Chưa cấu hình TURN thì máy chủ dùng TURN công cộng OpenRelay. Cách này vẫn gọi được, nhưng chậm và kém ổn định hơn.
+| `app/` | Ứng dụng Android (Activity, service chạy nền, WebRTC, phím cứng PTT, quyền) |
+| `shared/` | Giao diện và logic dùng chung Android/iOS (màn hình, kết nối máy chủ, giành lượt nói) |
+| `iosApp/` | Phần Swift của bản iOS |
+| `signaling_server.py` | Máy chủ Signaling **mà app đang dùng** |
+| `webrtc_config.py` | Danh sách máy chủ STUN/TURN gửi cho app |
+| `render.yaml` | Cấu hình deploy máy chủ lên Render |
+| `tests/` | Kiểm tra tự động cho máy chủ Signaling |
+| `docs/` | Tài liệu test thực địa |
 
 ## 1. Chạy app Android
 
-Cần **Android Studio** (đã kèm JDK 17) và điện thoại Android 7.0 trở lên đã bật *Gỡ lỗi USB*.
+### Cần chuẩn bị
 
-1. Kiểm tra `BACKEND_BASE_URL` trong `gradle.properties` (mặc định trỏ tới dịch vụ cloud `https://damthoai-backend-i0hm.onrender.com`; khi chạy thử nội bộ có thể đổi sang `http://<IP-máy-tính>:8080`).
-2. Android Studio → **File › Open** → chọn thư mục repo, chờ Gradle sync xong.
+- **Android Studio** bản mới (hỗ trợ Android Gradle Plugin 8.13). Android Studio đã kèm sẵn JDK 17.
+- Điện thoại Android **7.0 (API 24) trở lên**, bật *Tùy chọn nhà phát triển* → *Gỡ lỗi USB*.
+  Nên dùng máy thật: máy ảo không có micro/loa tốt và khó vào cùng mạng Wi-Fi.
+
+### Mở và chạy bằng Android Studio
+
+1. Clone repo:
+   ```bash
+   git clone https://github.com/RyO-HTP/Dam-Thoai.git
+   cd Dam-Thoai
+   ```
+2. Android Studio → **File › Open** → chọn thư mục `Dam-Thoai`. Chờ Gradle sync xong (lần đầu tải thư viện khá lâu).
 3. Cắm điện thoại, chọn cấu hình **app**, bấm **Run ▶**.
+4. Lần đầu mở app, cấp quyền **Micro**, **Thông báo**, **Camera** (quét QR) khi được hỏi.
 
-Hoặc build bằng dòng lệnh:
+### Build APK bằng dòng lệnh
 
 ```bash
-./gradlew :app:assembleDebug        # Windows: gradlew.bat :app:assembleDebug
-./gradlew :app:testDebugUnitTest    # chạy unit test
+# Windows
+gradlew.bat :app:assembleDebug
+
+# macOS / Linux
+./gradlew :app:assembleDebug
 ```
 
-File APK nằm ở `app/build/outputs/apk/debug/`.
+File APK nằm ở `app/build/outputs/apk/debug/app-debug.apk`. Gửi file này cho các máy khác để cài (cần cho phép *Cài ứng dụng không rõ nguồn gốc*).
 
-## 2. Chạy máy chủ Signaling (Python)
+Chạy unit test:
+
+```bash
+./gradlew :app:testDebugUnitTest
+```
+
+### App kết nối máy chủ nào?
+
+App tự tìm máy chủ theo thứ tự:
+
+1. Địa chỉ bạn tự nhập trong mục **Địa chỉ Server nội bộ (WebSocket)** (nếu có).
+2. Máy chủ đám mây khai báo trong `gradle.properties`:
+   ```properties
+   damthoai.cloudSignalingUrl=wss://ung-dung-dam-thoai.onrender.com
+   ```
+   Dùng được cả Wi-Fi lẫn 4G. Để trống dòng này nếu chỉ muốn dùng máy chủ trong mạng LAN.
+3. Máy chủ trong cùng mạng Wi-Fi, tìm bằng mDNS hoặc quét cổng 8765.
+4. Không tìm thấy máy chủ nào: điện thoại Android của **chủ sự kiện** tự làm máy chủ (xem mục 4).
+
+## 2. Chạy máy chủ Signaling
+
+Có hai cách. Chọn **một** trong hai.
+
+### Cách A: chạy trên máy tính trong cùng mạng Wi-Fi (khuyên dùng khi test và tại sự kiện không có Internet ổn định)
+
+Cần **Python 3.10+**.
 
 ```bash
 pip install -r requirements.txt
 python signaling_server.py
 ```
 
-- Máy chủ mở cổng **8765** (đổi bằng biến môi trường `PORT`).
-- Để app trên cùng Wi-Fi tự tìm thấy máy chủ, mở thêm một cửa sổ và chạy `python mdns_broadcaster.py`.
-- Trên Windows, cho phép Python qua **Windows Firewall** (mạng Private).
-- Thử độ chịu tải: `python tools/load_test_signaling.py --clients 200 --messages 30`
-- Kiểm tra tự động giao thức máy chủ: `python -m unittest discover -s tests -v`
+Server in ra địa chỉ, ví dụ:
+
+```
+Signaling Server đang chạy trên cổng 8765
+Địa chỉ cho điện thoại (cùng Wi-Fi): ws://192.168.1.8:8765
+```
+
+- Điện thoại và máy tính phải **cùng một mạng Wi-Fi**. App thường tự tìm thấy server (mDNS). Nếu không thấy, nhập địa chỉ in ở trên vào mục **Địa chỉ Server nội bộ**.
+- Trên Windows, lần đầu chạy hãy cho phép Python qua **Windows Firewall** (mạng Private), nếu không điện thoại sẽ không kết nối được cổng 8765.
+- Wi-Fi công cộng / Wi-Fi khách thường chặn các máy nói chuyện với nhau. Khi đó dùng điểm phát Wi-Fi riêng (router mang theo hoặc phát từ điện thoại).
+- Dữ liệu sự kiện chỉ nằm trong bộ nhớ: tắt server là mất.
+
+Kiểm tra server còn sống: mở `http://<IP>:8765/healthz` trên trình duyệt, sẽ thấy `OK <số người> online`.
+
+### Cách B: deploy lên Render (dùng được qua 4G)
+
+Repo đã có sẵn `render.yaml` (gói miễn phí, vùng Singapore, deploy từ nhánh `main`).
+
+1. Đăng nhập [Render](https://render.com) → **New › Blueprint** → chọn repo này.
+2. Render đọc `render.yaml` và tạo dịch vụ `damthoai-signaling`. Mỗi lần push lên nhánh `main`, Render tự deploy lại.
+   Lần tạo đầu, Render hỏi `TURN_USERNAME` và `TURN_CREDENTIAL`: điền tài khoản TURN (xem mục dưới).
+3. Lấy địa chỉ dịch vụ (dạng `https://<tên>.onrender.com`), đổi thành `wss://<tên>.onrender.com` và điền vào `damthoai.cloudSignalingUrl` trong `gradle.properties`, rồi build lại app.
+
+Lưu ý: gói miễn phí của Render **ngủ sau khoảng 15 phút không có ai dùng**, lần kết nối đầu tiên sau đó có thể chờ tới gần 1 phút. App đã tự chờ và tự gửi tín hiệu giữ máy chủ thức khi đang dùng.
+
+### Máy chủ TURN
+
+Khi hai máy không nói chuyện trực tiếp được (4G, mạng khác nhau), âm thanh đi qua máy chủ TURN (hiện dùng Metered). Tài khoản TURN **không ghi trong code**, mà đặt qua biến môi trường `TURN_USERNAME` và `TURN_CREDENTIAL`:
+
+- Trên Render: **Environment** của dịch vụ `damthoai-signaling`.
+- Chạy trên máy tính: chép `.env.example` thành `.env` rồi điền vào (file `.env` không được commit).
+
+Thiếu tài khoản thì server chỉ gửi STUN: cùng mạng vẫn gọi được, khác mạng có thể không nối được.
 
 ### Bảo mật máy chủ
 
-- **Mã truy cập:** đặt `SIGNALING_TOKEN` trong `.env`. App phải nhập đúng mã mới kết nối được và mới nhận được tài khoản TURN. Để trống thì ai biết địa chỉ cũng vào được, chỉ nên dùng khi thử trong mạng nhà.
-- **Giữ tên:** mỗi máy tự sinh một mã riêng (`device_key`). Tên (`user_id`) đang được máy khác dùng, hoặc vừa rớt mạng chưa quá 10 phút, thì máy lạ không đăng ký đè được.
-- Bị từ chối thì app báo lỗi và **không** tự kết nối lại: sai mã truy cập (4001), trùng tên (4009), tên không hợp lệ (4000).
+- **Chống giả danh (luôn bật):** mỗi máy tự sinh một mã bí mật riêng (`device_key`) và gửi kèm khi đăng ký. ID `User_XXXX` gắn với máy đầu tiên dùng nó, nên người khác thấy ID trong danh sách thành viên cũng không đăng ký đè để nghe lén hay chiếm lượt nói được. Máy chủ chỉ lưu mã băm.
+- **Mã truy cập (tuỳ chọn):** đặt `SIGNALING_TOKEN` thì app phải gửi đúng mã mới vào được và mới nhận tài khoản TURN.
+  App lấy mã **lúc build**, không ghi trong code:
+  - Android: thêm `damthoai.signalingToken=<mã>` vào `~/.gradle/gradle.properties` rồi build lại.
+  - iOS (CI): tạo secret `DAMTHOAI_SIGNALING_TOKEN` trong GitHub > Settings > Secrets and variables > Actions.
+- **Thứ tự bật mã:** (1) build và cài app mới có mã cho mọi máy → (2) đặt `SIGNALING_TOKEN` trên Render (cùng giá trị) → (3) khi không còn máy dùng app cũ, đặt thêm `REQUIRE_DEVICE_KEY=1`. Làm ngược thứ tự thì app cũ bị từ chối.
+- **Chống tự nâng vai trò:** mã QR vai trò được ký bằng mã quản trị (tham số `sig`). Máy chủ chỉ công nhận vai trò có chữ ký đúng, vai trò do chủ sự kiện đặt, hoặc "Thành viên · Kênh chung" (vào bằng PIN). Mặc định máy chủ chỉ ghi log vai trò chưa ký; đặt `REQUIRE_SEAT_SIG=1` để hạ người không có chữ ký về Kênh chung. Thứ tự bật: (1) mọi máy cài app mới → (2) chủ sự kiện **tạo lại mã QR** (QR cũ chưa có chữ ký) và mọi người quét lại → (3) đặt `REQUIRE_SEAT_SIG=1` trên Render.
+- Bị từ chối, app hiện thông báo "Máy chủ từ chối kết nối" kèm lý do.
+- Lưu ý: mã truy cập nằm trong file APK nên người có APK vẫn trích ra được. Mã này chặn người lạ dò địa chỉ máy chủ, không thay được việc chỉ phát APK cho người trong nhóm.
+- Kiểm tra tự động: `python -m unittest discover -s tests -v`
 
-### Đưa máy chủ lên cloud (Render, miễn phí)
+## 3. Thử nhanh với 2 điện thoại
 
-1. Đăng nhập https://render.com, chọn **New → Blueprint**, chọn repo này (`render.yaml` khai báo sẵn 2 dịch vụ: `damthoai-signaling` và `damthoai-backend`; bản đang chạy chung của nhóm: `https://damthoai-backend-i0hm.onrender.com` và `https://damthoai-signaling-i0hm.onrender.com`).
-2. Với `damthoai-signaling`: có thể điền `TURN_USERNAME` / `TURN_CREDENTIAL` ở tab **Environment** (để trống vẫn chạy qua TURN dự phòng OpenRelay); `SIGNALING_TOKEN` được Render tự sinh.
-3. Với `damthoai-backend`: `SIGNALING_URL` và `SIGNALING_TOKEN` đã được tự động nối sang từ `damthoai-signaling` qua `fromService` trong `render.yaml`.
-4. Kiểm tra cả hai dịch vụ bằng đường dẫn `/healthz` (trả về `OK`), rồi cập nhật `BACKEND_BASE_URL=https://<tên-backend>.onrender.com` trong `gradle.properties`.
-5. Gói miễn phí sẽ ngủ sau 15 phút không dùng, lần kết nối đầu sau đó mất khoảng 1 phút.
+1. Bật máy chủ (Cách A hoặc B).
+2. Máy 1: tạo sự kiện mới, đặt tên kênh. App hiện **mã PIN** và **mã QR**.
+3. Máy 2: quét QR hoặc nhập PIN để vào cùng sự kiện, chọn cùng kênh.
+4. Bấm giữ nút nói trên một máy, máy kia sẽ nghe thấy. Mỗi kênh chỉ một người nói một lúc.
 
-### Gọi thử thật giữa 2 điện thoại
+## 4. Không có Internet: điện thoại chủ sự kiện làm máy chủ
 
-1. Chạy máy chủ như trên, xem IP của máy tính (`ipconfig`).
-2. Cài app lên 2 điện thoại cùng Wi-Fi với máy tính (hoặc dùng 4G nếu đã đưa lên Render).
-3. Vào sự kiện bằng mã PIN (`240826` / `889900`) hoặc quét QR — app nhận `userId`, `signalingUrl`, `signalingToken` từ backend Go và tự kết nối máy chủ Signaling. Cũng có thể thử trực tiếp tại **Cài đặt → Kiểm tra mạng**.
-4. Mỗi máy sẽ thấy máy kia trong mục "Đang online". Bấm **Gọi**, rồi giữ nút tròn để nói.
-5. Mục "Chất lượng" cho biết đi thẳng hay qua TURN, độ trễ, tỉ lệ mất gói. Thử tắt Wi-Fi một máy để xem cuộc gọi tự nối lại qua 4G.
+Khi không có Internet và trong mạng không có máy chủ nào, điện thoại Android của **chủ sự kiện** tự chạy máy chủ ngay trong app (cổng 8765, tự phát mDNS). Các máy khác vào cùng hotspot/Wi-Fi sẽ tự tìm thấy, không cần laptop.
 
-## 3. Backend Go (TV5) và API Floor Control
+**Cách dùng**
 
-```bash
-cd backend-tv5
-go build ./...
-go run .               # HTTP :8080 (hoặc biến PORT trên cloud), UDP relay :50000
-```
+1. Máy chủ sự kiện (Android) bật **hotspot** (hoặc mọi máy vào chung một Wi-Fi, kể cả Wi-Fi không có Internet).
+2. Các máy còn lại vào hotspot đó.
+3. Chủ sự kiện mở app, vào sự kiện. Sau một lúc tìm máy chủ, màn **Kết nối** hiện "Máy này đang làm máy chủ · Không có Internet · N người đang kết nối".
+4. Các máy khác nhập PIN / quét QR như bình thường.
+5. Khi có Internet trở lại (Render dùng được), máy chủ trên điện thoại tự tắt sau khoảng 1 phút (phải thấy Render sống 2 lần kiểm tra liên tiếp, cách nhau 30 giây) và mọi máy tự chuyển sang Render.
 
-- Kiểm tra sống: `GET /healthz` → `OK`.
-- Lấy thẻ QR phân vai 5 bộ phận: `GET /api/v1/events/qr-roles?eventId=1`.
-- Vào sự kiện: `POST /api/v1/auth/join-pin` và `POST /api/v1/auth/join-by-qr` trả về `event`, `session`, kèm `userId` (duy nhất, chỉ gồm chữ, số và `. _ -`), `signalingUrl`, `signalingToken`.
+> **Cảnh báo — Wi-Fi chung KHÔNG có Internet:** chủ sự kiện phải **tắt dữ liệu di động** (hoặc tắt công tắc **Internet** trong màn **Kết nối**). Nếu không, điện thoại chủ sự kiện vẫn vào được Render qua 4G nên không tự làm máy chủ, còn các máy khác chỉ có Wi-Fi không Internet thì không tới được Render: sự kiện bị tách đôi, mọi người không thấy nhau.
 
-### Cách gọi Floor Control (`request`, `release`, `emergency`)
+**Điều kiện và giới hạn**
 
-App gọi 3 REST API dưới đây (JSON, `Content-Type: application/json`) để xin/nhả lượt nói và cắt lời theo cấp bậc (`userLevel`: `1` Tổng đạo diễn, `2` Trưởng ban, `3` Cộng tác viên):
+- Chỉ điện thoại **Android** của **chủ sự kiện** làm máy chủ; iOS và thành viên không làm máy chủ.
+- Công tắc **Mạng nội bộ** trong màn Kết nối phải bật. Nếu đang dùng **Máy chủ riêng** (bản thử) thì không tự làm máy chủ.
+- Chủ sự kiện thoát app hoặc tắt máy là mọi người mất kết nối. App chạy dịch vụ nền nên tắt màn hình vẫn giữ được máy chủ.
+- Mỗi điện thoại chỉ phục vụ **một sự kiện** (sự kiện của chủ). Dữ liệu chỉ nằm trong bộ nhớ.
+- Âm thanh đi thẳng giữa các máy trong mạng nội bộ (không cần STUN/TURN).
+- Nếu trong mạng có laptop chạy `signaling_server.py`, các máy ưu tiên dùng laptop.
+- Mỗi mạng chỉ nên có một sự kiện không có Internet. Các máy chỉ nhận điện thoại làm máy chủ cho đúng mã sự kiện của mình (qua mDNS), nhưng quét cổng khi mDNS bị chặn thì không phân biệt được sự kiện.
 
-1. **Xin quyền nói (khi nhấn giữ PTT):** `POST /api/v1/floor/request`
-   ```json
-   {
-     "channelId": 2,
-     "channelCode": "ch_02",
-     "userId": "Minh_Hau_101_4f8a",
-     "displayName": "Minh Hậu",
-     "roleTitle": "Trưởng ban Sân khấu",
-     "userLevel": 2
-   }
-   ```
-   - Phản hồi trả về `status` và trạng thái UI tương ứng:
-     - `"FLOOR_GRANTED"` (`requesterCallState: "CallTalk"`): kênh rảnh, được bật mic phát âm thanh.
-     - `"FLOOR_PREEMPTED"` (`requesterCallState: "CallTalk"`, `revokedCallState: "CallCut"`, `revokedUserId`, `isDucked80: true`, `duckingDb: -12`): cấp cao hơn cắt ngang thành công; máy bị cắt chuyển sang `CallCut`.
-     - `"FLOOR_DENIED"` (`requesterCallState: "CallBusy"`, `activeHolder`): kênh đang bận bởi người cùng hoặc cao cấp hơn.
-   - Server tự thu hồi lượt nói sau tối đa **60 giây** giữ liên tục để chống kẹt phím cứng trong túi quần.
+**Kiểm tra trên 2 máy Android** (không SIM data, không Wi-Fi có Internet; máy A là chủ sự kiện bật hotspot, máy B vào hotspot). Ghi kết quả vào cột cuối:
 
-2. **Nhả quyền nói (khi thả nút PTT):** `POST /api/v1/floor/release`
-   ```json
-   {
-     "channelId": 2,
-     "userId": "Minh_Hau_101_4f8a"
-   }
-   ```
-   - Phản hồi: `{"released": true, "channelId": 2, "userId": "Minh_Hau_101_4f8a"}` — giải phóng kênh về `CallIdle`.
-
-3. **Phát khẩn cấp toàn sự kiện (chỉ Cấp 1 – Tổng đạo diễn):** `POST /api/v1/floor/emergency-override`
-   ```json
-   {
-     "userId": "Dao_dien_100_9c1b",
-     "displayName": "Tổng đạo diễn"
-   }
-   ```
-   - Phản hồi: `{"status": "EMERGENCY_OVERRIDE_ACTIVE", "decisions": [...]}` — cưỡng bức chiếm quyền nói trên cả 5 kênh (`ch_01`..`ch_05`), đặt `revokedCallState: "CallCut"` cho người đang nói và bật hạ âm `isDucked80: true` (`-12 dB`).
-
-## 4. Các phần khác
-
-**API cấp token LiveKit (TV2):**
-
-```bash
-npm install
-npm run token          # = node --env-file=.env api.js, cần Node 20.6 trở lên
-# mở http://localhost:3000/get-token
-```
+| # | Bước | Mong đợi | Kết quả |
+|---|---|---|---|
+| 1 | A tạo/vào sự kiện | ≤ 20 giây màn Kết nối của A hiện "Máy này đang làm máy chủ" | chưa thử |
+| 2 | B nhập PIN | B vào được; A thấy "2 người đang kết nối" (tính cả A); hai bên thấy nhau | chưa thử |
+| 3 | Giữ PTT hai chiều | Hai bên nghe tiếng | chưa thử |
+| 4 | A gọi khẩn cấp B | B rung, trả lời, nói được qua kênh SOS | chưa thử |
+| 5 | A tắt màn hình 2 phút | B vẫn nói/nghe được | chưa thử |
+| 6 | A bật dữ liệu di động | ≤ 90 giây cả A và B chuyển sang `wss://...onrender.com` | chưa thử |
+| 7 | Lặp 1–3 khi B phát hotspot, A vào hotspot | Như 1–3 | chưa thử |
+| 8 | A thoát hẳn app rồi mở lại | A làm máy chủ lại, B tự nối lại | chưa thử |
 
 ## Lỗi thường gặp
 
 | Hiện tượng | Cách xử lý |
 |---|---|
-| Gradle báo lỗi phiên bản Java | Android Studio › Settings › Build Tools › Gradle › **Gradle JDK** chọn JDK 17 |
-| App không tìm thấy máy chủ | Kiểm tra `BACKEND_BASE_URL` hoặc cùng Wi-Fi và tường lửa Windows |
-| Vào được nhưng khác mạng không nghe tiếng | Kiểm tra `TURN_USERNAME` / `TURN_CREDENTIAL` và `SIGNALING_URL` / `SIGNALING_TOKEN` trên máy chủ |
-| `api.js` báo thiếu `LIVEKIT_...` | Chưa tạo `.env`, hoặc chưa chạy bằng `npm run token` |
+| Gradle báo lỗi phiên bản Java | Android Studio › Settings › Build Tools › Gradle › **Gradle JDK** chọn JDK 17 trở lên |
+| App báo không tìm thấy máy chủ | Kiểm tra cùng Wi-Fi, tường lửa Windows, hoặc nhập thẳng `ws://<IP>:8765` |
+| Vào được sự kiện nhưng không nghe tiếng | Kiểm tra quyền Micro; nếu khác mạng thì kiểm tra biến `TURN_USERNAME` / `TURN_CREDENTIAL` |
+| Lần đầu kết nối đám mây rất lâu | Render đang ngủ, chờ khoảng 1 phút |
